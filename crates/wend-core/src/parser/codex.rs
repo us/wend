@@ -378,6 +378,7 @@ fn text_message(
         cwd: None,
         is_sidechain: false,
         is_compact_summary: false,
+        is_meta: false,
         blocks,
         fts_text: text,
     })
@@ -402,6 +403,7 @@ fn tool_message(
         cwd: None,
         is_sidechain: false,
         is_compact_summary: false,
+        is_meta: false,
         blocks: vec![Block::ToolUse {
             id: uuid.unwrap_or_default(),
             name,

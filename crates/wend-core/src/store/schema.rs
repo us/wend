@@ -4,8 +4,13 @@
 
 use rusqlite::Connection;
 
-/// Current schema version (stored in `PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 7;
+/// Current schema version (stored in `PRAGMA user_version`). v8 has no DDL:
+/// it marks that `Store::backfill_spans` also set `messages.is_meta` from
+/// Claude Code's `isMeta` flag in rows indexed before the flag was read.
+pub const SCHEMA_VERSION: i64 = 8;
+
+/// Stamped by `Store::backfill_spans` once `edit_spans` is filled.
+pub const SPANS_VERSION: i64 = 7;
 
 /// The last version `migrate` stamps on an existing index. v7 is stamped by
 /// `Store::backfill_spans` once it has filled `edit_spans`.
@@ -244,13 +249,15 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if version < MIGRATED_VERSION {
         conn.pragma_update(None, "user_version", MIGRATED_VERSION)?;
     }
-    // A current index takes no write lock on open.
-    if version < SCHEMA_VERSION {
+    // An index with the v7 objects takes no write lock on open.
+    if version < SPANS_VERSION {
         create_v7(conn)?;
     }
-    // A new index has no sessions to fill.
+    // A new index has no spans to fill. It is stamped v7, not v8, so the
+    // previous release still opens it: only the CLI's `backfill_meta` moves
+    // an index to v8, and the server never runs it.
     if version == 0 {
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        conn.pragma_update(None, "user_version", SPANS_VERSION)?;
     }
     Ok(())
 }
@@ -261,7 +268,7 @@ fn create_v7(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let created = (|| {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version >= SCHEMA_VERSION {
+        if version >= SPANS_VERSION {
             return Ok(());
         }
         conn.execute_batch(SCHEMA_V7)?;
@@ -313,7 +320,8 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, SCHEMA_VERSION);
+        // v7, which the previous release accepts; `backfill_meta` stamps v8.
+        assert_eq!(v, SPANS_VERSION);
     }
 
     /// v4 must actually wipe pre-existing chunks *and* their vectors, so the

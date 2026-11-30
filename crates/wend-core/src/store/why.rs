@@ -56,17 +56,83 @@ struct Candidate {
 
 impl Store {
     /// Fill `edit_spans` for sessions indexed before v7 with the extractor
-    /// `replace_session` uses, then stamp v7. Returns how many sessions were
-    /// filled: 0 when the index is already at v7. Run it where nothing else
-    /// writes the index (`wend index`); a server that must not hold its
-    /// writer lock that long calls [`Store::backfill_spans_step`] instead.
+    /// `replace_session` uses, then stamp v7; then, once, mark `is_meta` from
+    /// Claude Code's `isMeta` flag in rows indexed before the flag was read
+    /// ([`Store::backfill_meta`], v8). Returns how many sessions got spans:
+    /// 0 when the index already had them. Run it where nothing else writes
+    /// the index (`wend index`); a server that must not hold its writer lock
+    /// that long calls [`Store::backfill_spans_step`] instead.
     pub fn backfill_spans(&mut self) -> Result<usize> {
         let (mut after, mut filled) = (0, 0);
         while let Some((last, n)) = self.backfill_spans_step(after, usize::MAX)? {
             after = last;
             filled += n;
         }
+        self.backfill_meta()?;
         Ok(filled)
+    }
+
+    /// Set `messages.is_meta` for rows whose transcript line carries Claude
+    /// Code's `isMeta: true`, in sessions indexed before the parser read the
+    /// flag: each indexed Claude Code transcript still on disk is read, and
+    /// its flagged lines' rows are updated in place, so session ids, and the
+    /// chunks and vectors keyed to them, are kept (a re-parse would drop
+    /// them). A transcript that is gone keeps the text heuristic. Runs once,
+    /// on a v7 index, and stamps v8. Returns how many rows it marked.
+    pub fn backfill_meta(&mut self) -> Result<usize> {
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        // Spans first (a v6 index), and once.
+        if version != schema::SPANS_VERSION {
+            return Ok(0);
+        }
+        let sessions: Vec<(i64, String)> = self
+            .conn
+            .prepare("SELECT id, COALESCE(file_path,'') FROM sessions WHERE source_kind='claude'")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut marked = 0;
+        for (pk, path) in sessions {
+            let Ok(file) = std::fs::File::open(&path) else {
+                continue;
+            };
+            // The parser's own numbering: 1-based physical lines.
+            let mut flagged: Vec<i64> = Vec::new();
+            for (i, line) in std::io::BufRead::lines(std::io::BufReader::new(file)).enumerate() {
+                let line = match line {
+                    Ok(l) => l,
+                    // As the parser: only a bad UTF-8 line is consumed; any
+                    // other read error (EIO, a directory) repeats forever.
+                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
+                    Err(_) => break,
+                };
+                if !line.contains("isMeta") {
+                    continue;
+                }
+                let flag = serde_json::from_str::<serde_json::Value>(&line)
+                    .ok()
+                    .and_then(|v| v.get("isMeta").and_then(serde_json::Value::as_bool));
+                if flag == Some(true) {
+                    flagged.push(i as i64 + 1);
+                }
+            }
+            if flagged.is_empty() {
+                continue;
+            }
+            let tx = self.conn.transaction()?;
+            for line_no in flagged {
+                marked += tx.execute(
+                    "UPDATE messages SET is_meta=1
+                     WHERE session_fk=?1 AND line_no=?2 AND COALESCE(is_meta,0)=0",
+                    params![pk, line_no],
+                )?;
+            }
+            tx.commit()?;
+        }
+        self.conn
+            .pragma_update(None, "user_version", schema::SCHEMA_VERSION)?;
+        Ok(marked)
     }
 
     /// One step of [`Store::backfill_spans`]: fill up to `max` sessions whose
@@ -79,7 +145,7 @@ impl Store {
         let version: i64 = self
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version >= schema::SCHEMA_VERSION {
+        if version >= schema::SPANS_VERSION {
             return Ok(None);
         }
         let sessions: Vec<i64> = self
@@ -94,7 +160,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         let Some(&last) = sessions.last() else {
             self.conn
-                .pragma_update(None, "user_version", schema::SCHEMA_VERSION)?;
+                .pragma_update(None, "user_version", schema::SPANS_VERSION)?;
             return Ok(None);
         };
         for pk in &sessions {
