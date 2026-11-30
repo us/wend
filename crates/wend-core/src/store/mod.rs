@@ -8,9 +8,9 @@ pub mod schema;
 
 use crate::error::Result;
 use crate::index::AssembledSession;
+use crate::search::now_ms;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// One keyword-search result row (message-level; grouped to sessions in search step).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -23,6 +23,48 @@ pub struct SearchHit {
     pub snippet: String,
     /// FTS5 bm25 score (lower is a better match).
     pub rank: f64,
+    /// The session's last message time (ms since epoch), for recency.
+    #[serde(default)]
+    pub last_ts: Option<i64>,
+}
+
+/// Narrow a search. Every field is optional; `Default` matches everything.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchFilters {
+    /// `user` or `assistant` (titles have no role).
+    pub role: Option<String>,
+    /// `claude`, `codex` or `opencode`.
+    pub source: Option<String>,
+    /// Substring of the project path or name.
+    pub project: Option<String>,
+    /// Sessions whose last message is at or after this time (ms since epoch).
+    pub since_ms: Option<i64>,
+}
+
+impl SearchFilters {
+    /// SQL for the session-level filters, appended after a WHERE, with its
+    /// parameters (numbered from `first`).
+    fn session_sql(&self, first: usize, params: &mut Vec<Box<dyn rusqlite::ToSql>>) -> String {
+        let mut sql = String::new();
+        let mut n = first;
+        if let Some(source) = &self.source {
+            sql.push_str(&format!(" AND s.source_kind = ?{n}"));
+            params.push(Box::new(source.clone()));
+            n += 1;
+        }
+        if let Some(project) = &self.project {
+            sql.push_str(&format!(
+                " AND (instr(lower(COALESCE(s.project_path,'')), lower(?{n})) > 0 OR instr(lower(COALESCE(s.project_name,'')), lower(?{n})) > 0)"
+            ));
+            params.push(Box::new(project.clone()));
+            n += 1;
+        }
+        if let Some(since) = self.since_ms {
+            sql.push_str(&format!(" AND s.last_ts >= ?{n}"));
+            params.push(Box::new(since));
+        }
+        sql
+    }
 }
 
 /// File stat used for incremental indexing.
@@ -226,6 +268,21 @@ impl Store {
             "DELETE FROM sessions WHERE file_path=?1",
             params![s.file_path],
         )?;
+        // A Codex rollout and its compressed `.zst` form are one transcript.
+        let sibling = match s.file_path.strip_suffix(".zst") {
+            Some(plain) => plain.to_string(),
+            None => format!("{}.zst", s.file_path),
+        };
+        if tx.execute(
+            "DELETE FROM sessions WHERE file_path=?1 AND session_id=?2",
+            params![sibling, s.session_id],
+        )? > 0
+        {
+            tx.execute(
+                "DELETE FROM relations WHERE source_path=?1",
+                params![sibling],
+            )?;
+        }
         tx.execute(
             "DELETE FROM relations WHERE source_path=?1",
             params![s.file_path],
@@ -474,29 +531,24 @@ impl Store {
         &self,
         match_query: &str,
         limit: usize,
-        source: Option<&str>,
+        filters: &SearchFilters,
     ) -> Result<Vec<SearchHit>> {
-        let source_clause = if source.is_some() {
-            " AND s.source_kind = ?3"
-        } else {
-            ""
-        };
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> =
+            vec![Box::new(match_query.to_string()), Box::new(limit as i64)];
+        let filter_sql = filters.session_sql(3, &mut params);
         let mut stmt = self.conn.prepare(&format!(
             "SELECT s.session_id, COALESCE(s.source_kind,'claude'), COALESCE(s.title,''), COALESCE(s.project_name,''),
                     0 AS line_no,
                     snippet(sessions_fts, 0, '[', ']', '…', 12),
-                    bm25(sessions_fts) AS rank
+                    bm25(sessions_fts) AS rank,
+                    s.last_ts
              FROM sessions_fts
              JOIN sessions s ON s.id = sessions_fts.rowid
-             WHERE sessions_fts MATCH ?1{source_clause}
+             WHERE sessions_fts MATCH ?1{filter_sql}
              ORDER BY rank
              LIMIT ?2",
         ))?;
-        let map = hit_from_row;
-        let rows = match source {
-            Some(source) => stmt.query_map(params![match_query, limit as i64, source], map)?,
-            None => stmt.query_map(params![match_query, limit as i64], map)?,
-        };
+        let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), hit_from_row)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -1008,46 +1060,30 @@ impl Store {
         &self,
         match_query: &str,
         limit: usize,
-        role: Option<&str>,
-        source: Option<&str>,
+        filters: &SearchFilters,
     ) -> Result<Vec<SearchHit>> {
-        // Positional params are numbered by hand: MATCH ?1, LIMIT ?2, then the
-        // optional filters in a fixed order (role ?3, source ?3/?4).
-        let role_clause = if role.is_some() {
-            " AND m.role = ?3"
-        } else {
-            ""
-        };
-        let source_clause = match (role, source) {
-            (_, None) => String::new(),
-            (Some(_), Some(_)) => " AND s.source_kind = ?4".to_string(),
-            (None, Some(_)) => " AND s.source_kind = ?3".to_string(),
-        };
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> =
+            vec![Box::new(match_query.to_string()), Box::new(limit as i64)];
+        let mut filter_sql = String::new();
+        if let Some(role) = &filters.role {
+            filter_sql.push_str(" AND m.role = ?3");
+            params.push(Box::new(role.clone()));
+        }
+        filter_sql.push_str(&filters.session_sql(params.len() + 1, &mut params));
         let mut stmt = self.conn.prepare(&format!(
             "SELECT s.session_id, COALESCE(s.source_kind,'claude'), COALESCE(s.title,''), COALESCE(s.project_name,''),
                     m.line_no,
                     snippet(messages_fts, 0, '[', ']', '…', 12),
-                    bm25(messages_fts) AS rank
+                    bm25(messages_fts) AS rank,
+                    s.last_ts
              FROM messages_fts
              JOIN messages m ON m.id = messages_fts.rowid
              JOIN sessions s ON s.id = m.session_fk
-             WHERE messages_fts MATCH ?1{role_clause}{source_clause}
+             WHERE messages_fts MATCH ?1{filter_sql}
              ORDER BY rank
              LIMIT ?2"
         ))?;
-        let rows = match (role, source) {
-            (Some(role), Some(source)) => stmt.query_map(
-                params![match_query, limit as i64, role, source],
-                hit_from_row,
-            )?,
-            (Some(role), None) => {
-                stmt.query_map(params![match_query, limit as i64, role], hit_from_row)?
-            }
-            (None, Some(source)) => {
-                stmt.query_map(params![match_query, limit as i64, source], hit_from_row)?
-            }
-            (None, None) => stmt.query_map(params![match_query, limit as i64], hit_from_row)?,
-        };
+        let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), hit_from_row)?;
         let mut hits = Vec::new();
         for row in rows {
             hits.push(row?);
@@ -1069,14 +1105,8 @@ fn hit_from_row(r: &rusqlite::Row) -> rusqlite::Result<SearchHit> {
         line_no: r.get(4)?,
         snippet: r.get(5)?,
         rank: r.get(6)?,
+        last_ts: r.get(7)?,
     })
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 /// Decode a little-endian f32 BLOB back into a vector.

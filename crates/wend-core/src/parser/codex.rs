@@ -1,4 +1,5 @@
-//! Codex rollout-log parsing (`~/.codex/sessions/**/*.jsonl`).
+//! Codex rollout-log parsing (`~/.codex/sessions/**/*.jsonl`, or `.jsonl.zst`
+//! once Codex has compressed an older rollout).
 //!
 //! The canonical conversation lives in `event_msg` / `item_completed` items:
 //! `UserMessage` (what was typed) and `AgentMessage` (what the model said).
@@ -11,7 +12,7 @@
 
 use crate::model::{Block, MessageRecord, Routed};
 use serde_json::Value;
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::path::Path;
 
 /// Parsed Codex rollout file: session identity plus ordered records.
@@ -34,7 +35,37 @@ impl CodexFile {
 /// corrupt lines inside are skipped and recorded.
 pub fn parse_codex_file(path: &Path) -> crate::error::Result<CodexFile> {
     let file = std::fs::File::open(path)?;
-    Ok(parse_codex_reader(std::io::BufReader::new(file)))
+    Ok(parse_codex_reader(std::io::BufReader::new(rollout_reader(
+        path, file,
+    )?)))
+}
+
+/// Decompressed size cap for a `.jsonl.zst` rollout (same as the largest
+/// transcript wend reads at all).
+const MAX_ROLLOUT: u64 = 1 << 30;
+
+/// The rollout's JSONL from an already opened file: decompressed when the
+/// name ends in `.zst`, as is otherwise. Past the cap, reads fail instead of
+/// ending early, so a cut-off text is never hashed, uploaded or offloaded.
+pub fn rollout_reader(path: &Path, file: std::fs::File) -> std::io::Result<Box<dyn Read>> {
+    if path.extension().is_some_and(|e| e == "zst") {
+        let decoder = zstd::stream::read::Decoder::new(file)?;
+        Ok(Box::new(Capped(decoder.take(MAX_ROLLOUT + 1))))
+    } else {
+        Ok(Box::new(file))
+    }
+}
+
+struct Capped<R>(std::io::Take<R>);
+
+impl<R: Read> Read for Capped<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        if self.0.limit() == 0 {
+            return Err(std::io::Error::other("rollout is over the 1 GB cap"));
+        }
+        Ok(n)
+    }
 }
 
 /// Parse Codex rollout content from any buffered reader.
@@ -57,6 +88,11 @@ pub fn parse_codex_reader<R: BufRead>(reader: R) -> CodexFile {
                     line_no,
                     reason: e.to_string(),
                 });
+                // Only a bad UTF-8 line is consumed; any other error (a
+                // cut-off zstd frame) repeats forever.
+                if e.kind() != std::io::ErrorKind::InvalidData {
+                    break;
+                }
             }
         }
     }
@@ -442,6 +478,16 @@ fn collect_into<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn over_the_cap_is_an_error_not_a_short_read() {
+        let read = |len: usize| {
+            let mut out = Vec::new();
+            Capped(Cursor::new(vec![b'x'; len]).take(5 + 1)).read_to_end(&mut out)
+        };
+        assert_eq!(read(5).unwrap(), 5);
+        assert!(read(6).is_err());
+    }
 
     fn codex_line(ty: &str, payload: serde_json::Value) -> String {
         serde_json::json!({

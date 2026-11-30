@@ -17,6 +17,9 @@ pub enum Error {
     #[error("invalid session data: {0}")]
     InvalidData(String),
 
+    #[error("invalid JSON: {0}")]
+    Json(#[from] serde_json::Error),
+
     #[error("not found: {0}")]
     NotFound(String),
 

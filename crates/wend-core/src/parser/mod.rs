@@ -55,6 +55,11 @@ pub fn parse_reader<R: BufRead>(reader: R) -> ParsedFile {
                     line_no,
                     reason: e.to_string(),
                 });
+                // Only a bad UTF-8 line is consumed; any other read error
+                // would repeat on every call.
+                if e.kind() != std::io::ErrorKind::InvalidData {
+                    break;
+                }
                 continue;
             }
         };

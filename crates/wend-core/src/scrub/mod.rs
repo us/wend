@@ -49,6 +49,20 @@ pub const WEND_OUTPUT: &str = "[DROPPED:wend-output]";
 pub enum Format {
     Claude,
     Codex,
+    /// wend's opencode session export (see `index::opencode::export_sessions`).
+    Opencode,
+}
+
+impl Format {
+    /// The format for an upload's source name (`claude`, `codex`, `opencode`).
+    /// One mapping for client and server, so both scrub alike.
+    pub fn from_source(source: &str) -> Format {
+        match source {
+            "codex" => Format::Codex,
+            "opencode" => Format::Opencode,
+            _ => Format::Claude,
+        }
+    }
 }
 
 /// Scrubs one transcript file line by line, from its first line. Keep one per
@@ -65,7 +79,14 @@ pub struct Scrubber {
 }
 
 /// Input fields that carry file content in Claude Code's write tools.
-const WRITE_FIELDS: &[&str] = &["content", "new_string", "old_string", "edits", "new_source"];
+const WRITE_FIELDS: &[&str] = &[
+    "content",
+    "new_string",
+    "old_string",
+    "edits",
+    "new_source",
+    "patchText",
+];
 /// Fields that carry a call's output in Codex records.
 const OUTPUT_FIELDS: &[&str] = &[
     "output",
@@ -78,6 +99,8 @@ const OUTPUT_FIELDS: &[&str] = &[
 ];
 /// Content fields blanked on an object that names a secrets file.
 const FILE_CONTENT_FIELDS: &[&str] = &[
+    "url",
+    "source",
     "content",
     "text",
     "stdout",
@@ -147,6 +170,7 @@ impl Scrubber {
         let mut changed = match self.format {
             Format::Claude => self.claude(&mut value, &mut hits),
             Format::Codex => self.codex(&mut value),
+            Format::Opencode => opencode(&mut value),
         };
         changed |= walk(&mut value, None, &mut hits);
         if !changed {
@@ -336,12 +360,68 @@ impl Scrubber {
     }
 }
 
+/// opencode: a tool block carries its input and its output together
+/// (`{type:"tool", state:{input, content|output, metadata, error, raw}}`), so
+/// no state crosses lines. File parts naming a secrets file lose their bytes.
+fn opencode(v: &mut Value) -> bool {
+    let mut changed = false;
+    visit_objects(v, &mut |obj| {
+        changed |= opencode_tool(obj);
+        changed |= blank_sensitive_file(obj);
+    });
+    changed
+}
+
+fn opencode_tool(obj: &mut Map<String, Value>) -> bool {
+    if obj.get("type").and_then(Value::as_str) != Some("tool") {
+        return false;
+    }
+    let Some(Value::Object(state)) = obj.get_mut("state") else {
+        return false;
+    };
+    let mut t = Targets::default();
+    if let Some(Value::Object(input)) = state.get("input") {
+        call_targets(input, &mut t);
+    }
+    let sensitive = t.sensitive();
+    let tag = if sensitive {
+        SENSITIVE_READ
+    } else if t.runs_wend() {
+        WEND_OUTPUT
+    } else {
+        return false;
+    };
+    let mut changed = false;
+    if let Some(content) = state.get_mut("content") {
+        // v2 keeps a block list, older exports a plain string.
+        *content = if content.is_array() {
+            serde_json::json!([{ "type": "text", "text": tag }])
+        } else {
+            Value::String(tag.into())
+        };
+        changed = true;
+    }
+    changed |= blank_fields(state, &["output", "metadata", "error", "raw"], tag);
+    if sensitive {
+        if let Some(Value::Object(input)) = state.get_mut("input") {
+            changed |= blank_fields(input, WRITE_FIELDS, SENSITIVE_WRITE);
+            changed |= blank_fields(input, FILE_CONTENT_FIELDS, SENSITIVE_WRITE);
+            if t.writes() {
+                changed |= blank_fields(input, &["command"], SENSITIVE_WRITE);
+            }
+        }
+    }
+    changed
+}
+
 /// Collect a call's paths and commands from its input or call object. Only
 /// fields that name a target are read; file bodies are never classified.
 fn call_targets(m: &Map<String, Value>, t: &mut Targets) {
     for (k, x) in m {
         match (k.as_str(), x) {
-            ("file_path" | "path" | "notebook_path" | "glob", _) => push_strings(x, &mut t.paths),
+            ("file_path" | "filePath" | "path" | "notebook_path" | "glob", _) => {
+                push_strings(x, &mut t.paths)
+            }
             ("command" | "cmd", _) => t.commands.extend(command_text(x)),
             ("arguments", Value::String(s)) => {
                 if let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(s) {
@@ -351,8 +431,9 @@ fn call_targets(m: &Map<String, Value>, t: &mut Targets) {
             ("arguments" | "action" | "invocation" | "params" | "input", Value::Object(inner)) => {
                 call_targets(inner, t)
             }
-            // apply_patch: only the file headers name targets.
-            ("input", Value::String(s)) => t.paths.extend(patch_paths(s)),
+            // apply_patch (Codex `input`, opencode `patchText`): only the file
+            // headers name targets.
+            ("input" | "patchText", Value::String(s)) => t.paths.extend(patch_paths(s)),
             ("changes", Value::Object(files)) => t.paths.extend(files.keys().cloned()),
             ("changes", Value::Array(items)) => t.paths.extend(
                 items
@@ -428,9 +509,14 @@ fn dirty_thinking(block: &Value, hits: &mut Vec<Hit>) -> bool {
 /// An object that names a secrets file (an @-mentioned `.env`, a hook or
 /// tool payload) loses its content fields.
 fn blank_sensitive_file(obj: &mut Map<String, Value>) -> bool {
+    let nested = obj
+        .get("source")
+        .and_then(|s| s.get("path"))
+        .and_then(Value::as_str);
     let names_secret_file = ["filePath", "file_path", "path", "filename"]
         .iter()
         .filter_map(|k| obj.get(*k).and_then(Value::as_str))
+        .chain(nested)
         .any(policy::is_sensitive);
     names_secret_file && blank_fields(obj, FILE_CONTENT_FIELDS, SENSITIVE_READ)
 }

@@ -22,6 +22,8 @@ tracing.workspace = true
 regex = "1"
 aho-corasick = "1"
 base64 = "0.22"
+# Codex compresses older rollouts to `.jsonl.zst`.
+zstd = "0.13"
 
 # Optional: local semantic search via fastembed (ONNX Runtime). Opt-in because
 # it's heavy (model download, larger binary) and the keyword core needs none of it.

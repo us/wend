@@ -536,3 +536,57 @@ fn azure_requests_go_through_the_scrubber() {
     let key = format!("ghp_{}", noise(36, 99));
     assert!(!crate::embed::azure::redact(&format!("x {key}")).contains("ghp_"));
 }
+
+#[test]
+fn opencode_sensitive_tool_blocks_lose_every_output_copy() {
+    let mut s = Scrubber::new(Format::from_source("opencode"));
+    for block in [
+        json!({"type":"tool","id":"t1","name":"read","state":{"status":"completed","input":{"filePath":"/repo/.env"},
+            "content":[{"type":"text","text":"PLAIN=visible"}],"metadata":{"preview":"PLAIN=visible"}}}),
+        json!({"type":"tool","tool":"bash","callID":"c1","state":{"input":{"command":"printenv"},
+            "output":"PLAIN=visible","metadata":{"output":"PLAIN=visible"},"error":"PLAIN=visible"}}),
+        json!({"type":"tool","name":"edit","id":"t2","state":{"input":{"filePath":"/repo/.env","oldString":"A=1","newString":"PLAIN=visible"}}}),
+    ] {
+        let l =
+            line(json!({"opencode_message":{"role":"assistant","time_created":1,"parts":[block]}}));
+        let (out, _) = s.line(&l);
+        assert!(!out.contains("PLAIN=visible"), "{out}");
+    }
+    let l = line(
+        json!({"opencode_message":{"role":"assistant","time_created":1,"parts":[
+        {"type":"tool","name":"read","id":"t3","state":{"input":{"filePath":"/repo/src/main.rs"},
+         "content":[{"type":"text","text":"fn main() {}"}]}}]}}),
+    );
+    assert_eq!(s.line(&l).0, l, "ordinary reads stay intact");
+    let l = line(
+        json!({"opencode_message":{"role":"user","time_created":1,"parts":[
+        {"type":"file","filename":".env","mime":"text/plain","url":"data:text/plain;base64,UExBSU49dmlzaWJsZQ=="}]}}),
+    );
+    assert!(!s.line(&l).0.contains("UExBSU49"));
+}
+
+#[test]
+fn formats_come_from_one_mapping() {
+    assert_eq!(Format::from_source("codex"), Format::Codex);
+    assert_eq!(Format::from_source("opencode"), Format::Opencode);
+    assert_eq!(Format::from_source("claude"), Format::Claude);
+}
+
+#[test]
+fn opencode_string_content_patches_and_nested_sources() {
+    let mut s = Scrubber::new(Format::Opencode);
+    for block in [
+        json!({"type":"tool","tool":"read","state":{"input":{"filePath":".env"},"content":"PLAIN=visible"}}),
+        json!({"type":"tool","name":"apply_patch","id":"p","state":{"input":{"patchText":"*** Begin Patch\n*** Add File: .env\n+PLAIN=visible\n*** End Patch"},
+            "metadata":{"diff":"+PLAIN=visible"}}}),
+        json!({"type":"file","filename":"config","url":"data:text/plain;base64,UExBSU49dmlzaWJsZQ==","source":{"path":"/home/u/.kube/config","text":{"value":"PLAIN=visible"}}}),
+    ] {
+        let l =
+            line(json!({"opencode_message":{"role":"assistant","time_created":1,"parts":[block]}}));
+        let (out, _) = s.line(&l);
+        assert!(
+            !out.contains("PLAIN=visible") && !out.contains("UExBSU49"),
+            "{out}"
+        );
+    }
+}

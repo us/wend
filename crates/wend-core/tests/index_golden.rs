@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use wend_core::index::{index_all, index_all_sources, Sources};
-use wend_core::search::search;
+use wend_core::search::{now_ms, search, SearchFilters};
 use wend_core::store::Store;
 
 fn fixture(name: &str) -> PathBuf {
@@ -43,16 +43,30 @@ fn indexes_fixture_and_search_finds_it() {
     );
 
     // keyword search hits the indexed content
-    let hits = search(&store, "gradient", 10, None, None).unwrap();
+    let hits = search(&store, "gradient", 10, &SearchFilters::default(), now_ms()).unwrap();
     assert!(!hits.is_empty(), "expected a match for 'gradient'");
     assert!(hits.iter().any(|h| h.session_id == "basic_session"));
 
     // a query whose words don't all appear in one message still finds it
-    let loose = search(&store, "gradient unrelatedword", 10, None, None).unwrap();
+    let loose = search(
+        &store,
+        "gradient unrelatedword",
+        10,
+        &SearchFilters::default(),
+        now_ms(),
+    )
+    .unwrap();
     assert!(loose.iter().any(|h| h.session_id == "basic_session"));
 
     // thinking text must not be searchable
-    let secret = search(&store, "private reasoning", 10, None, None).unwrap();
+    let secret = search(
+        &store,
+        "private reasoning",
+        10,
+        &SearchFilters::default(),
+        now_ms(),
+    )
+    .unwrap();
     assert!(secret.is_empty(), "thinking blocks must not be indexed");
 }
 
@@ -66,18 +80,54 @@ fn role_filter_restricts_matches_to_one_side() {
     // assistant's. Each term must be found under its own role and hidden under
     // the other. (Note: a tool_result rides in a user-role message, so the tool
     // output "clip_grad_norm_" is user-side here — tool content isn't a role.)
-    assert!(!search(&store, "explosion", 10, Some("user"), None)
-        .unwrap()
-        .is_empty());
-    assert!(search(&store, "explosion", 10, Some("assistant"), None)
-        .unwrap()
-        .is_empty());
-    assert!(!search(&store, "Picking", 10, Some("assistant"), None)
-        .unwrap()
-        .is_empty());
-    assert!(search(&store, "Picking", 10, Some("user"), None)
-        .unwrap()
-        .is_empty());
+    assert!(!search(
+        &store,
+        "explosion",
+        10,
+        &SearchFilters {
+            role: Some("user".into()),
+            ..Default::default()
+        },
+        now_ms()
+    )
+    .unwrap()
+    .is_empty());
+    assert!(search(
+        &store,
+        "explosion",
+        10,
+        &SearchFilters {
+            role: Some("assistant".into()),
+            ..Default::default()
+        },
+        now_ms()
+    )
+    .unwrap()
+    .is_empty());
+    assert!(!search(
+        &store,
+        "Picking",
+        10,
+        &SearchFilters {
+            role: Some("assistant".into()),
+            ..Default::default()
+        },
+        now_ms()
+    )
+    .unwrap()
+    .is_empty());
+    assert!(search(
+        &store,
+        "Picking",
+        10,
+        &SearchFilters {
+            role: Some("user".into()),
+            ..Default::default()
+        },
+        now_ms()
+    )
+    .unwrap()
+    .is_empty());
 }
 
 #[test]
@@ -127,7 +177,7 @@ fn reindex_is_idempotent_no_duplicates() {
     assert_eq!(store.message_count().unwrap(), messages_after_first);
 
     // Search still returns exactly one session (no duplicate rows).
-    let hits = search(&store, "gradient", 50, None, None).unwrap();
+    let hits = search(&store, "gradient", 50, &SearchFilters::default(), now_ms()).unwrap();
     let distinct_sessions: std::collections::HashSet<_> =
         hits.iter().map(|h| h.session_id.clone()).collect();
     assert_eq!(distinct_sessions.len(), 1);
@@ -192,13 +242,15 @@ fn name_makes_session_findable_by_alias() {
     // A token that appears nowhere in the fixture's message content.
     let alias = "qqzz-unique-alias-token";
     assert!(
-        search(&store, alias, 5, None, None).unwrap().is_empty(),
+        search(&store, alias, 5, &SearchFilters::default(), now_ms())
+            .unwrap()
+            .is_empty(),
         "precondition: alias token must not exist in message bodies"
     );
 
     store.set_custom_title(sess.pk, alias).unwrap();
 
-    let hits = search(&store, alias, 5, None, None).unwrap();
+    let hits = search(&store, alias, 5, &SearchFilters::default(), now_ms()).unwrap();
     assert!(
         hits.iter().any(|h| h.session_id == "basic_session"),
         "after naming, the session must be findable by its alias (title search)"
@@ -219,9 +271,11 @@ fn reindex_after_mutation_leaves_no_orphans() {
 
     let mut store = Store::open_in_memory().unwrap();
     index_all(&mut store, &projects, false).unwrap();
-    assert!(!search(&store, "gradient", 10, None, None)
-        .unwrap()
-        .is_empty());
+    assert!(
+        !search(&store, "gradient", 10, &SearchFilters::default(), now_ms())
+            .unwrap()
+            .is_empty()
+    );
 
     // Mutate: replace the file with a tiny 2-message session.
     std::fs::write(
@@ -235,12 +289,20 @@ fn reindex_after_mutation_leaves_no_orphans() {
     assert_eq!(store.session_count().unwrap(), 1);
     assert_eq!(store.message_count().unwrap(), 2, "old messages gone");
     // Old content no longer searchable → no orphan FTS rows.
-    assert!(search(&store, "gradient", 10, None, None)
-        .unwrap()
-        .is_empty());
-    assert!(!search(&store, "different topic", 10, None, None)
-        .unwrap()
-        .is_empty());
+    assert!(
+        search(&store, "gradient", 10, &SearchFilters::default(), now_ms())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!search(
+        &store,
+        "different topic",
+        10,
+        &SearchFilters::default(),
+        now_ms()
+    )
+    .unwrap()
+    .is_empty());
     assert_eq!(store.foreign_key_violations().unwrap(), 0);
     store.fts_integrity_check().unwrap();
 }
@@ -281,7 +343,14 @@ fn huge_limit_does_not_panic() {
     let (_guard, projects) = temp_projects();
     let mut store = Store::open_in_memory().unwrap();
     index_all(&mut store, &projects, false).unwrap();
-    let hits = search(&store, "gradient", 10_000_000, None, None).unwrap();
+    let hits = search(
+        &store,
+        "gradient",
+        10_000_000,
+        &SearchFilters::default(),
+        now_ms(),
+    )
+    .unwrap();
     assert!(hits.len() <= 1, "only one session in the fixture");
 }
 
@@ -301,13 +370,26 @@ fn alias_survives_full_reindex() {
     store
         .set_custom_title(sess.pk, "keepme-alias-token")
         .unwrap();
-    assert!(!search(&store, "keepme-alias-token", 5, None, None)
-        .unwrap()
-        .is_empty());
+    assert!(!search(
+        &store,
+        "keepme-alias-token",
+        5,
+        &SearchFilters::default(),
+        now_ms()
+    )
+    .unwrap()
+    .is_empty());
 
     // FULL reindex (not incremental) must NOT wipe the alias.
     index_all(&mut store, &projects, false).unwrap();
-    let hits = search(&store, "keepme-alias-token", 5, None, None).unwrap();
+    let hits = search(
+        &store,
+        "keepme-alias-token",
+        5,
+        &SearchFilters::default(),
+        now_ms(),
+    )
+    .unwrap();
     assert!(
         hits.iter().any(|h| h.session_id == "basic_session"),
         "alias must survive a full re-index"
@@ -364,7 +446,14 @@ fn codex_rollout_indexes_as_codex_source() {
     assert_eq!(sess.source, "codex");
     assert_eq!(sess.project_path.as_deref(), Some("/Users/dev/proj"));
 
-    let hits = search(&store, "deferasiroxaban", 10, None, None).unwrap();
+    let hits = search(
+        &store,
+        "deferasiroxaban",
+        10,
+        &SearchFilters::default(),
+        now_ms(),
+    )
+    .unwrap();
     assert!(
         hits.iter()
             .any(|h| h.session_id == "codex-sess-1" && h.source == "codex"),
@@ -407,19 +496,49 @@ fn source_filter_narrows_search_to_one_product() {
     index_all_sources(&mut store, &sources, false).unwrap();
 
     // Unfiltered finds both sessions (claude fixture + codex share "gradient").
-    let all = search(&store, "gradient", 10, None, None).unwrap();
+    let all = search(&store, "gradient", 10, &SearchFilters::default(), now_ms()).unwrap();
     assert_eq!(all.len(), 2);
 
-    let claude_only = search(&store, "gradient", 10, None, Some("claude")).unwrap();
+    let claude_only = search(
+        &store,
+        "gradient",
+        10,
+        &SearchFilters {
+            source: Some("claude".into()),
+            ..Default::default()
+        },
+        now_ms(),
+    )
+    .unwrap();
     assert_eq!(claude_only.len(), 1);
     assert!(claude_only.iter().all(|h| h.source == "claude"));
 
-    let codex_only = search(&store, "gradient", 10, None, Some("codex")).unwrap();
+    let codex_only = search(
+        &store,
+        "gradient",
+        10,
+        &SearchFilters {
+            source: Some("codex".into()),
+            ..Default::default()
+        },
+        now_ms(),
+    )
+    .unwrap();
     assert_eq!(codex_only.len(), 1);
     assert!(codex_only.iter().all(|h| h.source == "codex"));
 
     // Title tier honors the filter too (codex title derives from its prompt).
-    let titled = search(&store, "zebra", 10, None, Some("claude")).unwrap();
+    let titled = search(
+        &store,
+        "zebra",
+        10,
+        &SearchFilters {
+            source: Some("claude".into()),
+            ..Default::default()
+        },
+        now_ms(),
+    )
+    .unwrap();
     assert!(titled.is_empty(), "zebra lives only in the codex session");
 
     // ...and the prose dump as well.
@@ -442,4 +561,130 @@ fn source_filter_narrows_search_to_one_product() {
         head[0].text, tail[0].text,
         "head and tail of a 2-message dump must differ"
     );
+}
+
+#[test]
+fn project_and_since_filters_narrow_results() {
+    let (_guard, projects) = temp_projects();
+    let mut store = Store::open_in_memory().unwrap();
+    index_all(&mut store, &projects, false).unwrap();
+    let any = search(&store, "gradient", 10, &SearchFilters::default(), now_ms()).unwrap();
+    assert!(!any.is_empty());
+    let other = SearchFilters {
+        project: Some("no-such-project".into()),
+        ..Default::default()
+    };
+    assert!(search(&store, "gradient", 10, &other, now_ms())
+        .unwrap()
+        .is_empty());
+    let future = SearchFilters {
+        since_ms: Some(now_ms() + 86_400_000),
+        ..Default::default()
+    };
+    assert!(search(&store, "gradient", 10, &future, now_ms())
+        .unwrap()
+        .is_empty());
+    let hit_project = &any[0].project;
+    let same = SearchFilters {
+        project: Some(hit_project.clone()),
+        ..Default::default()
+    };
+    assert!(!search(&store, "gradient", 10, &same, now_ms())
+        .unwrap()
+        .is_empty());
+}
+
+/// One-message session with a given timestamp and user text.
+fn write_session(dir: &std::path::Path, id: &str, ts: &str, text: &str) {
+    let proj = dir.join("-p");
+    std::fs::create_dir_all(&proj).unwrap();
+    let line = serde_json::json!({"type":"user","uuid":format!("{id}-u"),"parentUuid":null,"timestamp":ts,
+        "cwd":"/p","sessionId":id,"message":{"role":"user","content":text}});
+    std::fs::write(proj.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
+}
+
+#[test]
+fn recency_lifts_fresh_sessions_but_never_over_a_clearly_better_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = chrono_like_ms("2026-11-30T12:00:00Z");
+    write_session(
+        dir.path(),
+        "zz-fresh",
+        "2026-11-30T11:00:00.000Z",
+        "we chose kafka for the event queue today",
+    );
+    write_session(
+        dir.path(),
+        "aa-old",
+        "2026-09-01T11:00:00.000Z",
+        "we chose kafka for the event queue today",
+    );
+    let mut store = Store::open_in_memory().unwrap();
+    index_all(&mut store, dir.path(), false).unwrap();
+    let hits = search(&store, "kafka", 10, &SearchFilters::default(), now).unwrap();
+    let order: Vec<_> = hits.iter().map(|h| h.session_id.as_str()).collect();
+    assert_eq!(
+        order,
+        vec!["zz-fresh", "aa-old"],
+        "equal matches: the fresh one first"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    write_session(
+        dir.path(),
+        "zz-fresh",
+        "2026-11-30T11:00:00.000Z",
+        "kafka mentioned once among many other unrelated words about lunch plans and weather",
+    );
+    write_session(
+        dir.path(),
+        "aa-old",
+        "2026-09-01T11:00:00.000Z",
+        "kafka kafka kafka kafka kafka",
+    );
+    let mut store = Store::open_in_memory().unwrap();
+    index_all(&mut store, dir.path(), false).unwrap();
+    let hits = search(&store, "kafka", 10, &SearchFilters::default(), now).unwrap();
+    assert_eq!(
+        hits[0].session_id, "aa-old",
+        "a clearly better match still wins"
+    );
+}
+
+fn chrono_like_ms(iso: &str) -> i64 {
+    // 2026-11-30T12:00:00Z, without pulling a date crate into the test.
+    let days_from_civil = |y: i64, m: i64, d: i64| {
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146_097 + doe - 719_468
+    };
+    let n = |r: std::ops::Range<usize>| iso[r].parse::<i64>().unwrap();
+    let days = days_from_civil(n(0..4), n(5..7), n(8..10));
+    (days * 86_400 + n(11..13) * 3600 + n(14..16) * 60 + n(17..19)) * 1000
+}
+
+#[test]
+fn parent_sessions_rank_above_their_subagents_at_equal_relevance() {
+    let dir = tempfile::tempdir().unwrap();
+    // Named so that without the weight the subagent would come first.
+    write_session(
+        dir.path(),
+        "agent-a1",
+        "2026-11-30T11:00:00.000Z",
+        "decide on kafka partitions",
+    );
+    write_session(
+        dir.path(),
+        "zz-parent",
+        "2026-11-30T11:00:00.000Z",
+        "decide on kafka partitions",
+    );
+    let mut store = Store::open_in_memory().unwrap();
+    index_all(&mut store, dir.path(), false).unwrap();
+    let now = chrono_like_ms("2026-11-30T12:00:00Z");
+    let hits = search(&store, "kafka", 10, &SearchFilters::default(), now).unwrap();
+    assert_eq!(hits[0].session_id, "zz-parent");
 }
