@@ -162,6 +162,31 @@ impl Client {
         let resp = req.call().map_err(|e| self.unreachable(e))?;
         json_or_error(resp)
     }
+
+    /// POST a JSON body; the reply as [`Client::get_json`].
+    pub(crate) fn post_json<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<T> {
+        let resp = self
+            .agent
+            .post(self.url(path))
+            .header("Authorization", self.auth())
+            .send_json(body)
+            .map_err(|e| self.unreachable(e))?;
+        json_or_error(resp)
+    }
+
+    pub(crate) fn delete(&self, path: &str) -> Result<()> {
+        let resp = self
+            .agent
+            .delete(self.url(path))
+            .header("Authorization", self.auth())
+            .call()
+            .map_err(|e| self.unreachable(e))?;
+        json_or_error::<serde_json::Value>(resp).map(|_| ())
+    }
 }
 
 /// Decode a 2xx JSON body, or turn the server's `{error}` into an error.
@@ -384,7 +409,7 @@ pub fn search(
 
 /// The query string for `/v1/search`. The query can carry text pasted from a
 /// conversation, so it is scrubbed before it leaves the machine.
-fn search_params(
+pub(crate) fn search_params(
     query: &str,
     limit: usize,
     filters: &wend_core::search::SearchFilters,
@@ -409,29 +434,26 @@ fn search_params(
 pub struct CloudSession {
     pub session: SessionRef,
     pub messages: Vec<MessageRow>,
+    /// `{member?, session}` when the session is a fork of a teammate's.
+    pub forked_from: Option<serde_json::Value>,
 }
 
 /// Fetch a session by id or prefix. An ambiguous prefix lists candidates.
 pub fn session(client: &Client, id: &str) -> Result<CloudSession> {
-    #[derive(Deserialize)]
-    struct Shown {
-        session: SessionRef,
-        messages: Vec<MessageRow>,
-    }
     match client.get_json::<Shown>(&format!("/v1/sessions/{}", url_segment(id)?), &[]) {
-        Ok(s) => Ok(CloudSession {
-            session: s.session,
-            messages: s.messages,
-        }),
+        Ok(s) => Ok(s.into()),
         Err(e) => match e.downcast_ref::<ServerError>() {
             Some(se) if se.status == 409 => {
                 eprintln!("ambiguous id '{id}' in the cloud:");
                 for c in se.body["candidates"].as_array().into_iter().flatten() {
                     eprintln!(
-                        "  {}  [{}]  {}",
-                        c["session_id"].as_str().unwrap_or("?"),
-                        c["source"].as_str().unwrap_or("?"),
-                        c["title"].as_str().unwrap_or("")
+                        "{}",
+                        crate::render::safe(&format!(
+                            "  {}  [{}]  {}",
+                            c["session_id"].as_str().unwrap_or("?"),
+                            c["source"].as_str().unwrap_or("?"),
+                            c["title"].as_str().unwrap_or("")
+                        ))
                     );
                 }
                 Err(e.context("disambiguate with a longer id prefix"))
@@ -444,7 +466,31 @@ pub fn session(client: &Client, id: &str) -> Result<CloudSession> {
     }
 }
 
-fn url_segment(id: &str) -> Result<&str> {
+/// A `show` reply, own or team.
+#[derive(Deserialize)]
+pub(crate) struct Shown {
+    pub(crate) session: SessionRef,
+    pub(crate) messages: Vec<MessageRow>,
+    #[serde(default)]
+    pub(crate) forked_from: Option<serde_json::Value>,
+}
+
+impl From<Shown> for CloudSession {
+    fn from(s: Shown) -> Self {
+        CloudSession {
+            session: s.session,
+            messages: s.messages,
+            forked_from: s.forked_from,
+        }
+    }
+}
+
+/// Refused when a fork or a partial upload would be rehydrated on a machine
+/// that did not make it: its cloud copy has blanks where inherited turns were.
+const FORK_ELSEWHERE: &str =
+    "forks resume on the machine that made them; `wend show <id>` reads your part";
+
+pub(crate) fn url_segment(id: &str) -> Result<&str> {
     if id.len() >= 4
         && id
             .chars()
@@ -463,7 +509,9 @@ pub fn resume(
     id: &str,
     cwd_override: Option<PathBuf>,
 ) -> Result<(SessionRef, Option<PathBuf>)> {
-    let s = session(client, id)?.session;
+    let shown = session(client, id)?;
+    let forked = shown.forked_from.is_some();
+    let s = shown.session;
     if s.session_id.starts_with("agent-") {
         bail!(
             "{} is a subagent transcript; Claude Code resumes its parent session instead",
@@ -493,7 +541,7 @@ pub fn resume(
             if target.exists() {
                 None
             } else {
-                let (raw, _) = client.raw(&s.session_id)?;
+                let raw = own_raw(client, &s.session_id, forked)?.bytes;
                 write_new(&config::projects_dir()?, &target, &raw)?;
                 crate::sync::forget_offloaded(&target)?;
                 Some(target)
@@ -515,7 +563,11 @@ pub fn resume(
             if on_disk.is_some() {
                 None
             } else {
-                let (raw, file_name) = client.raw(&s.session_id)?;
+                let Raw {
+                    bytes: raw,
+                    file_name,
+                    ..
+                } = own_raw(client, &s.session_id, forked)?;
                 let target = codex_target(&root, &s.session_id, &raw, file_name.as_deref())?;
                 write_new(&root, &target, &raw)?;
                 crate::sync::forget_offloaded(&target)?;
@@ -531,24 +583,54 @@ pub fn resume(
     Ok((s, written))
 }
 
+/// The own-account transcript, refused for a fork or a partial upload.
+fn own_raw(client: &Client, session_id: &str, forked: bool) -> Result<Raw> {
+    if forked {
+        bail!("{FORK_ELSEWHERE}");
+    }
+    let raw = client.raw(
+        &format!("/v1/sessions/{}/raw", url_segment(session_id)?),
+        &[],
+    )?;
+    if raw.partial {
+        bail!("{FORK_ELSEWHERE}");
+    }
+    Ok(raw)
+}
+
+/// A downloaded transcript.
+pub(crate) struct Raw {
+    pub(crate) bytes: Vec<u8>,
+    /// The original file name (no directories) as the server recorded it.
+    pub(crate) file_name: Option<String>,
+    /// The upload had inherited lines blanked (`x-wend-partial: 1`).
+    pub(crate) partial: bool,
+}
+
 impl Client {
-    /// The scrubbed transcript, decompressed with a size cap, and the
-    /// original file name (no directories) as the server recorded it.
-    fn raw(&self, session_id: &str) -> Result<(Vec<u8>, Option<String>)> {
-        let mut resp = self
+    /// The scrubbed transcript at `path`, decompressed with a size cap.
+    pub(crate) fn raw(&self, path: &str, query: &[(&str, &str)]) -> Result<Raw> {
+        let mut req = self
             .agent
-            .get(self.url(&format!("/v1/sessions/{}/raw", url_segment(session_id)?)))
-            .header("Authorization", self.auth())
-            .call()
-            .map_err(|e| self.unreachable(e))?;
-        if !resp.status().is_success() {
-            return json_or_error::<serde_json::Value>(resp).map(|_| (Vec::new(), None));
+            .get(self.url(path))
+            .header("Authorization", self.auth());
+        for (k, v) in query {
+            req = req.query(*k, *v);
         }
-        let file_name = resp
-            .headers()
-            .get("x-wend-file")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
+        let mut resp = req.call().map_err(|e| self.unreachable(e))?;
+        if !resp.status().is_success() {
+            return Err(json_or_error::<serde_json::Value>(resp)
+                .err()
+                .unwrap_or_else(|| anyhow!("wend cloud: unexpected reply")));
+        }
+        let header = |k: &str| {
+            resp.headers()
+                .get(k)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let file_name = header("x-wend-file");
+        let partial = header("x-wend-partial").as_deref() == Some("1");
         let compressed = resp
             .body_mut()
             .with_config()
@@ -561,7 +643,11 @@ impl Client {
         if out.len() as u64 > MAX_REHYDRATE {
             bail!("downloaded transcript is over the 1 GB cap");
         }
-        Ok((out, file_name))
+        Ok(Raw {
+            bytes: out,
+            file_name,
+            partial,
+        })
     }
 }
 
@@ -574,7 +660,7 @@ pub fn encode_cwd(cwd: &Path) -> String {
         .collect()
 }
 
-fn is_uuid(s: &str) -> bool {
+pub(crate) fn is_uuid(s: &str) -> bool {
     s.len() == 36
         && s.char_indices().all(|(i, c)| match i {
             8 | 13 | 18 | 23 => c == '-',

@@ -3249,6 +3249,7 @@ name = "wend-cli"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "libc",
  "rayon",

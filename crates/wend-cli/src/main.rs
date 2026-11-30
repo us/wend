@@ -4,6 +4,7 @@ mod cli;
 mod cloud;
 mod render;
 mod sync;
+mod team;
 mod update;
 
 use anyhow::{Context, Result};
@@ -20,7 +21,8 @@ fn main() -> std::process::ExitCode {
     match run(args) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("error: {err:#}");
+            // Errors can carry server text: printed through the sanitizer.
+            eprintln!("{}", render::safe(&format!("error: {err:#}")));
             // Cloud trouble (unreachable, HTTP error) exits 2, like a clap
             // usage error; any other failure exits 1.
             let cloud = err.chain().any(|e| {
@@ -94,6 +96,7 @@ fn run(args: Cli) -> Result<()> {
             since,
             cloud,
             local,
+            team,
         } => {
             let role = role.map(|r| r.as_db_str());
             let source = source.map(|s| s.as_db_str());
@@ -103,7 +106,12 @@ fn run(args: Cli) -> Result<()> {
                 source: source.map(str::to_string),
                 project: project.clone(),
                 since_ms: since.map(|d| now - i64::from(d) * 86_400_000),
+                paths: None,
             };
+            if let Some(team) = team {
+                sync::spawn_background();
+                return team::search(&team, &query, limit, &filters, json);
+            }
             if cloud && (semantic || live) {
                 anyhow::bail!("--cloud searches by keyword; --semantic and --live are local only");
             }
@@ -114,6 +122,7 @@ fn run(args: Cli) -> Result<()> {
                 let client = cloud::Client::load()?;
                 let hits = cloud::search(&client, &query, limit, &filters)?;
                 if json {
+                    // JSON is data: serde already escapes control characters.
                     println!("{}", serde_json::to_string(&hits)?);
                     return Ok(());
                 }
@@ -335,16 +344,40 @@ fn run(args: Cli) -> Result<()> {
             count,
             cloud,
             local,
+            team,
+            member,
+            tools,
         } => {
             if cloud && recovered {
                 anyhow::bail!("--recovered is local only for now; run it without --cloud");
             }
+            let to_team = team.is_some() || member.is_some();
             // Logged in: the local copy wins when this machine has the session
-            // (fresher, unscrubbed); otherwise the cloud.
-            if cloud || (!local && !recovered && cloud::logged_in() && !on_this_machine(&id)) {
+            // (fresher, unscrubbed); then your cloud; then your teams.
+            if cloud
+                || to_team
+                || (!local && !recovered && cloud::logged_in() && !on_this_machine(&id))
+            {
                 sync::spawn_background();
                 let client = cloud::Client::load()?;
-                let fetched = cloud::session(&client, &id)?;
+                let own = if to_team {
+                    None
+                } else {
+                    match cloud::session(&client, &id) {
+                        Ok(s) => Some(s),
+                        Err(e) if team::is_not_found(&e) => None,
+                        Err(e) => return Err(e),
+                    }
+                };
+                let (fetched, teammate) = match own {
+                    Some(s) => (s, None),
+                    None => {
+                        let found =
+                            team::find(&client, &id, team.as_deref(), member.as_deref(), tools)?;
+                        let header = found.header();
+                        (found.session, Some(header))
+                    }
+                };
                 let chunks: Vec<String> = fetched
                     .messages
                     .iter()
@@ -353,7 +386,10 @@ fn run(args: Cli) -> Result<()> {
                     })
                     .collect();
                 if !count {
-                    println!("{}", cloud::header(&client)?);
+                    match &teammate {
+                        Some(h) => println!("{}", render::safe(h)),
+                        None => println!("{}", cloud::header(&client)?),
+                    }
                 }
                 return print_transcript(
                     &fetched.session,
@@ -439,11 +475,34 @@ fn run(args: Cli) -> Result<()> {
             cloud,
             local,
             cwd,
+            team,
+            member,
+            yes,
         } => {
-            if cloud || (!local && cloud::logged_in() && !on_this_machine(&id)) {
-                sync::spawn_background();
+            let to_team = team.is_some() || member.is_some();
+            if cloud || to_team || (!local && cloud::logged_in() && !on_this_machine(&id)) {
+                // The catch-up sync starts only after the transcript is
+                // written: a fork must not wait behind it for the sync lock.
                 let client = cloud::Client::load()?;
-                let (sess, written) = cloud::resume(&client, &id, cwd.clone())?;
+                let own = if to_team {
+                    None
+                } else {
+                    match cloud::resume(&client, &id, cwd.clone()) {
+                        Ok(r) => Some(r),
+                        Err(e) if team::is_not_found(&e) => None,
+                        Err(e) => return Err(e),
+                    }
+                };
+                let Some((sess, written)) = own else {
+                    match team::resume(&client, &id, team.as_deref(), member.as_deref(), cwd, yes)?
+                    {
+                        Some(sess) => print_resume(&sess),
+                        None => println!("nothing forked"),
+                    }
+                    sync::spawn_background();
+                    return Ok(());
+                };
+                sync::spawn_background();
                 if let Some(path) = written {
                     eprintln!(
                         "downloaded from wend cloud to {} (redacted parts stay redacted)",
@@ -471,6 +530,9 @@ fn run(args: Cli) -> Result<()> {
             device_name,
         } => cloud::login(enroll, server, device_name),
         Command::Logout => cloud::logout(),
+        Command::Team { action } => team::run(action),
+        Command::Share { team, yes } => team::share(team, yes),
+        Command::Unshare { name, team } => team::unshare(name, team),
         Command::Sync {
             dry_run,
             yes,
@@ -768,38 +830,47 @@ fn print_hits(hits: &[SearchHit]) {
         } else {
             &h.title
         };
-        println!(
-            "{}. [{}|{}] {} · {}",
+        let line = format!(
+            "{}. [{}|{}] {} · {}\n    {}",
             i + 1,
             h.source,
             h.project,
             title,
-            h.session_id
+            h.session_id,
+            h.snippet
         );
-        println!("    {}", h.snippet);
+        println!("{}", render::safe(&line));
     }
 }
 
 /// Print the command that resumes a session in its own agent CLI.
 fn print_resume(sess: &SessionRef) {
-    // Each agent resumes with its own CLI. The `cd` matters because the
-    // session is rooted in its original working directory.
+    if let Some(cwd) = &sess.project_path {
+        if !std::path::Path::new(cwd).is_dir() {
+            eprintln!(
+                "{}",
+                render::safe(&format!(
+                    "warning: project dir no longer exists: {cwd} (the cd will fail; resume manually from another dir if needed)"
+                ))
+            );
+        }
+    }
+    println!("{}", resume_command(sess));
+}
+
+/// The command that resumes a session in its own agent CLI, sanitized (the
+/// path and id may come from wend cloud). The `cd` matters because the
+/// session is rooted in its original working directory.
+fn resume_command(sess: &SessionRef) -> String {
     let resume_cmd = match sess.source.as_str() {
         "codex" => format!("codex resume {}", sess.session_id),
         "opencode" => format!("opencode run --session {}", sess.session_id),
         _ => format!("claude --resume {}", sess.session_id),
     };
-    match &sess.project_path {
-        Some(cwd) => {
-            if !std::path::Path::new(cwd).is_dir() {
-                eprintln!(
-                    "warning: project dir no longer exists: {cwd} (the cd will fail; resume manually from another dir if needed)"
-                );
-            }
-            println!("cd {} && {resume_cmd}", shell_quote(cwd));
-        }
-        None => println!("{resume_cmd}"),
-    }
+    render::safe(&match &sess.project_path {
+        Some(cwd) => format!("cd {} && {resume_cmd}", shell_quote(cwd)),
+        None => resume_cmd,
+    })
 }
 
 /// Which part of a transcript `show` prints.
@@ -868,10 +939,12 @@ fn print_transcript(
     } else {
         &sess.title
     };
-    println!("# {title}  [{}]", sess.session_id);
-    println!("  source: {}", sess.source);
+    // The transcript may come from wend cloud: every line is sanitized.
+    let say = |s: &str| println!("{}", render::safe(s));
+    say(&format!("# {title}  [{}]", sess.session_id));
+    say(&format!("  source: {}", sess.source));
     if let Some(p) = &sess.project_path {
-        println!("  project: {p}");
+        say(&format!("  project: {p}"));
     }
     println!("  {total} messages");
     if let Some(h) = header_extra {
@@ -883,7 +956,7 @@ fn print_transcript(
         );
     }
     for (i, c) in chunks[start..end].iter().enumerate() {
-        println!("\n[{}] {c}", start + i + 1);
+        say(&format!("\n[{}] {c}", start + i + 1));
     }
     Ok(())
 }
@@ -1035,7 +1108,24 @@ fn one_line(s: &str, n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_range;
+    use super::{parse_range, resume_command};
+
+    #[test]
+    fn resume_commands_from_cloud_data_are_sanitized() {
+        let sess = wend_core::store::SessionRef {
+            pk: 0,
+            session_id: "7242d5ee-3e5c-43aa-89e6-ce3b2754602c".into(),
+            source: "claude".into(),
+            project_path: Some("/x/\u{1b}]0;pwn\u{7}\u{202e}repo".into()),
+            title: String::new(),
+        };
+        let line = resume_command(&sess);
+        assert!(
+            !line.contains('\u{1b}') && !line.contains('\u{202e}'),
+            "{line:?}"
+        );
+        assert!(line.ends_with("claude --resume 7242d5ee-3e5c-43aa-89e6-ce3b2754602c"));
+    }
 
     #[test]
     fn parse_range_accepts_colon_and_dash() {

@@ -538,7 +538,25 @@ mod tests {
     #[test]
     fn reads_the_v2_schema() {
         let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("opencode.db");
+        let db = v2_db(dir.path());
+        let sessions = read_opencode_sessions(&db).unwrap();
+        assert_eq!(sessions.len(), 1);
+        let s = &sessions[0];
+        assert_eq!(s.session_id, "ses_1");
+        assert_eq!(s.project_path.as_deref(), Some("/Users/dev/proj"));
+        assert_eq!(s.messages.len(), 2, "system messages are not transcript");
+        assert!(s.messages[0].fts_text.contains("why kafka"));
+        assert!(s.messages[1].fts_text.contains("per-key order"));
+        assert!(
+            s.messages[1].fts_text.contains("read"),
+            "tool name is searchable"
+        );
+    }
+
+    /// One v2 session (`ses_1`, updated at 5) with a user, a system and an
+    /// assistant message.
+    fn v2_db(dir: &Path) -> std::path::PathBuf {
+        let db = dir.join("opencode.db");
         let c = Connection::open(&db).unwrap();
         c.execute_batch(
             "CREATE TABLE session_v2(id TEXT PRIMARY KEY, directory TEXT NOT NULL, title TEXT,
@@ -552,17 +570,27 @@ mod tests {
         )
         .unwrap();
         drop(c);
-        let sessions = read_opencode_sessions(&db).unwrap();
-        assert_eq!(sessions.len(), 1);
-        let s = &sessions[0];
+        db
+    }
+
+    #[test]
+    fn export_skips_unchanged_sessions_and_parses_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = v2_db(dir.path());
+        let skip_all = export_sessions(&db, &|_, _| false).unwrap();
+        assert!(skip_all.is_empty(), "keep=false exports nothing");
+        let seen = std::cell::RefCell::new(Vec::new());
+        let all = export_sessions(&db, &|id, updated| {
+            seen.borrow_mut().push((id.to_string(), updated));
+            true
+        })
+        .unwrap();
+        assert_eq!(seen.into_inner(), vec![("ses_1".to_string(), 5)]);
+        assert_eq!(all.len(), 1);
+        assert_eq!((all[0].id.as_str(), all[0].time_updated), ("ses_1", 5));
+        let s = parse_export(&all[0].bytes).unwrap();
         assert_eq!(s.session_id, "ses_1");
-        assert_eq!(s.project_path.as_deref(), Some("/Users/dev/proj"));
-        assert_eq!(s.messages.len(), 2, "system messages are not transcript");
-        assert!(s.messages[0].fts_text.contains("why kafka"));
-        assert!(s.messages[1].fts_text.contains("per-key order"));
-        assert!(
-            s.messages[1].fts_text.contains("read"),
-            "tool name is searchable"
-        );
+        assert_eq!(s.messages.len(), 2);
+        assert!(parse_export(b"{\"opencode_message\":{}}\n").is_err());
     }
 }
