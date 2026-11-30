@@ -13,6 +13,7 @@ pub mod index;
 pub mod live;
 pub mod model;
 pub mod parser;
+pub mod paths;
 pub mod recap;
 pub mod recover;
 pub mod remote;

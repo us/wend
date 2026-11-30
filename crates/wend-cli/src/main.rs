@@ -563,11 +563,11 @@ fn run(args: Cli) -> Result<()> {
             }
             team::run(action)
         }
-        Command::Share { team, yes } => {
+        Command::Share { team, yes, folder } => {
             require_terminal("wend share")?;
-            team::share(team, yes)
+            team::share(team, yes, folder)
         }
-        Command::Unshare { name, team } => team::unshare(name, team),
+        Command::Unshare { name, team, yes } => team::unshare(name, team, yes),
         Command::Sync {
             dry_run,
             yes,

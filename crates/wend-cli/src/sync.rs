@@ -95,6 +95,10 @@ pub(crate) struct ManifestFile {
     /// No fingerprint yet and never checked: prepared once even if unchanged.
     #[serde(default)]
     fingerprint_missing: bool,
+    /// No recorded folder yet and never checked: prepared once, and the
+    /// stat update sends it with `x-wend-cwd-checked: 1`.
+    #[serde(default)]
+    cwd_missing: bool,
 }
 
 type Known<'a> = HashMap<&'a str, &'a ManifestFile>;
@@ -150,9 +154,9 @@ fn opencode_changed(known: &Known, export: bool) -> Result<(Vec<Candidate>, usiz
     let changed = std::cell::Cell::new(0usize);
     let keep = |id: &str, updated: i64| {
         let key = index::opencode::opencode_file_path(id);
-        let is_changed = known
-            .get(key.as_str())
-            .is_none_or(|m| m.mtime != updated.saturating_mul(1_000_000) || m.fingerprint_missing);
+        let is_changed = known.get(key.as_str()).is_none_or(|m| {
+            m.mtime != updated.saturating_mul(1_000_000) || m.fingerprint_missing || m.cwd_missing
+        });
         if is_changed {
             changed.set(changed.get() + 1);
         }
@@ -194,10 +198,9 @@ fn classify(
                 "{} was offloaded and written to again; run `wend resume --cloud <id>` to restore it",
                 c.key
             ));
-        } else if known
-            .get(c.key.as_str())
-            .is_some_and(|m| m.mtime == c.mtime && m.size == c.size && !m.fingerprint_missing)
-        {
+        } else if known.get(c.key.as_str()).is_some_and(|m| {
+            m.mtime == c.mtime && m.size == c.size && !m.fingerprint_missing && !m.cwd_missing
+        }) {
             s.unchanged += 1;
         } else {
             work.push(c);
@@ -237,6 +240,8 @@ pub(crate) struct Prepared {
     /// Dropped tool outputs, images and binaries (content lost beyond hits).
     dropped: usize,
     fingerprint: Option<Fingerprint>,
+    /// The session's first recorded working directory, as written.
+    cwd: Option<String>,
     /// Lines blanked because a fork inherited them.
     blanked: usize,
     /// A blanked line carried an identity: the upload is `x-wend-partial`,
@@ -321,6 +326,7 @@ fn prepare_text(
     let compressed = zstd::encode_all(out.as_bytes(), 3)?;
     Ok(Prepared {
         fingerprint: cwd.as_deref().and_then(fingerprint),
+        cwd,
         candidate: c,
         hash,
         raw_len: out.len(),
@@ -1216,6 +1222,19 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
         s.warnings
             .push(format!("{} is over 1 GB; not uploaded", c.key));
     }
+    // Rows still missing a folder that this run will not prepare (the file
+    // is gone, offloaded, on another machine, or held back) are marked
+    // checked without one, so they never block a folder share.
+    let preparing: HashSet<&str> = work.iter().map(|c| c.key.as_str()).collect();
+    if !dry_run {
+        for f in manifest
+            .files
+            .iter()
+            .filter(|f| f.cwd_missing && !preparing.contains(f.original_path.as_str()))
+        {
+            mark_checked(client, f, &mut s)?;
+        }
+    }
     // Scrub in parallel, upload in order; one batch (by bytes) in memory at a time.
     let mut iter = work.into_iter().peekable();
     while iter.peek().is_some() {
@@ -1227,18 +1246,28 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
             budget += c.size.max(1 << 20);
             chunk.push(c);
         }
-        let prepared: Vec<Result<Prepared>> =
-            chunk.into_par_iter().map(|c| prepare(c, &inh)).collect();
-        for p in prepared {
+        let prepared: Vec<(String, Result<Prepared>)> = chunk
+            .into_par_iter()
+            .map(|c| (c.key.clone(), prepare(c, &inh)))
+            .collect();
+        for (key, p) in prepared {
             let p = match p {
                 Ok(p) => p,
-                Err(e) if e.is::<ForeignFork>() => {
-                    s.warnings.push(e.to_string());
-                    continue;
-                }
                 Err(e) => {
-                    s.failed += 1;
-                    s.warnings.push(format!("skipped a transcript: {e:#}"));
+                    if e.is::<ForeignFork>() {
+                        s.warnings.push(e.to_string());
+                    } else {
+                        s.failed += 1;
+                        s.warnings.push(format!("skipped a transcript: {e:#}"));
+                    }
+                    // Its folder cannot be read: marked checked, so one
+                    // unreadable file never blocks a folder share.
+                    if let Some(f) = known
+                        .get(key.as_str())
+                        .filter(|f| f.cwd_missing && !dry_run)
+                    {
+                        mark_checked(client, f, &mut s)?;
+                    }
                     continue;
                 }
             };
@@ -1288,7 +1317,8 @@ fn upload_one(client: &Client, known: &Known, p: Prepared, s: &mut Summary) -> R
         .get(key.as_str())
         .is_some_and(|m| m.received_hash == p.hash)
     {
-        match client.patch_stat(&key, &p) {
+        let backfill_cwd = known.get(key.as_str()).is_some_and(|m| m.cwd_missing);
+        match client.patch_stat(&key, &p, backfill_cwd) {
             Ok(()) => {
                 s.stat_only += 1;
                 return Ok(());
@@ -1346,30 +1376,61 @@ fn meta_headers(
     req
 }
 
+/// The folder uploads send: canonical when it still exists (symlinks
+/// resolved, Windows verbatim prefix stripped), lexical otherwise; `None`
+/// when [`wend_core::paths::normalize_cwd`] refuses it.
+pub(crate) fn upload_cwd(cwd: &str) -> Option<String> {
+    let resolved = std::fs::canonicalize(cwd).ok().map(|c| plain_path(&c));
+    wend_core::paths::normalize_cwd(resolved.as_deref().unwrap_or(cwd))
+}
+
+/// Folders longer than this are not sent.
+const MAX_CWD: usize = 4096;
+
+/// `x-wend-cwd` for `cwd` already normalized, when it fits.
+fn with_cwd(
+    req: ureq::RequestBuilder<ureq::typestate::WithBody>,
+    cwd: Option<String>,
+) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+    match cwd
+        .map(|c| percent_encode(&c))
+        .filter(|c| c.len() <= MAX_CWD)
+    {
+        Some(c) => req.header("x-wend-cwd", c),
+        None => req,
+    }
+}
+
 impl Client {
     fn upload(&self, path: &str, p: &Prepared) -> Result<()> {
         let req = self
             .upload_agent
             .put(self.url("/v1/uploads"))
             .header("Authorization", self.auth())
+            .header("x-wend-machine", &self.machine)
             .header("x-wend-source", p.candidate.kind.source())
             .header("x-wend-path", percent_encode(path))
             .header("x-wend-hash", &p.hash)
             .header("x-wend-mtime", p.candidate.mtime.to_string())
             .header("x-wend-size", p.candidate.size.to_string())
             .header("x-wend-ruleset", RULESET_VERSION.to_string());
+        let req = with_cwd(req, p.cwd.as_deref().and_then(upload_cwd));
         let resp = meta_headers(req, p)
             .send(&p.compressed[..])
             .map_err(|e| self.unreachable(e))?;
         json_or_error::<serde_json::Value>(resp).map(|_| ())
     }
 
-    fn patch_stat(&self, path: &str, p: &Prepared) -> Result<()> {
+    /// `backfill_cwd`: the row has no folder and was never checked. Sent
+    /// once, lexically normalized only (never resolved against today's
+    /// symlinks), with `x-wend-cwd-checked: 1` even when there is none.
+    fn patch_stat(&self, path: &str, p: &Prepared, backfill_cwd: bool) -> Result<()> {
         let req = self
             .agent
             .patch(self.url("/v1/uploads/stat"))
-            .header("Authorization", self.auth());
-        let resp = meta_headers(req, p)
+            .header("Authorization", self.auth())
+            .header("x-wend-machine", &self.machine);
+        let resp = stat_headers(req, p, backfill_cwd)
             .send_json(serde_json::json!({
                 "original_path": path,
                 "mtime": p.candidate.mtime,
@@ -1383,6 +1444,63 @@ impl Client {
             json_or_error::<serde_json::Value>(resp).map(|_| ())
         }
     }
+}
+
+/// [`Client::mark_cwd_checked`]; a 409 (replaced or deleted meanwhile) is
+/// nothing to mark, other server refusals are warnings.
+fn mark_checked(client: &Client, f: &ManifestFile, s: &mut Summary) -> Result<()> {
+    match client.mark_cwd_checked(f) {
+        Err(e) if server_status(&e) == Some(409) => Ok(()),
+        Err(e) if server_status(&e).is_some_and(|st| st != 401) => {
+            s.warnings
+                .push(format!("{} not marked checked: {e:#}", f.original_path));
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+impl Client {
+    /// A checked-only stat update for a row whose file this run will not
+    /// prepare: path and the manifest's hash, `x-wend-cwd-checked: 1`, no
+    /// folder, and no mtime or size (which is how the server tells it from
+    /// a stat change).
+    fn mark_cwd_checked(&self, f: &ManifestFile) -> Result<()> {
+        let resp = self
+            .agent
+            .patch(self.url("/v1/uploads/stat"))
+            .header("Authorization", self.auth())
+            .header("x-wend-machine", &self.machine)
+            .header("x-wend-cwd-checked", "1")
+            .send_json(serde_json::json!({
+                "original_path": f.original_path,
+                "hash": f.received_hash,
+            }))
+            .map_err(|e| self.unreachable(e))?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            json_or_error::<serde_json::Value>(resp).map(|_| ())
+        }
+    }
+}
+
+/// A stat update's headers: fingerprint and partial as uploads, plus the
+/// once-only folder backfill (lexical only, with `x-wend-cwd-checked: 1`).
+fn stat_headers(
+    req: ureq::RequestBuilder<ureq::typestate::WithBody>,
+    p: &Prepared,
+    backfill_cwd: bool,
+) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+    let req = if backfill_cwd {
+        with_cwd(
+            req.header("x-wend-cwd-checked", "1"),
+            p.cwd.as_deref().and_then(wend_core::paths::normalize_cwd),
+        )
+    } else {
+        req
+    };
+    meta_headers(req, p)
 }
 
 /// Each remote percent-encoded, commas included, joined with `,`: the server
@@ -1726,6 +1844,7 @@ mod tests {
             size: meta.len() as i64,
             parse_state: state.into(),
             fingerprint_missing: false,
+            cwd_missing: false,
         }
     }
 
@@ -1980,6 +2099,7 @@ mod tests {
             size: 10,
             parse_state: "done".into(),
             fingerprint_missing: false,
+            cwd_missing: false,
         };
         let known: Known = [("/p/s.jsonl", &known_e)].into_iter().collect();
         let offloaded: HashSet<String> = ["/p/s.jsonl".to_string()].into_iter().collect();
@@ -2686,6 +2806,7 @@ mod tests {
             size: 10,
             parse_state: "done".into(),
             fingerprint_missing: missing,
+            cwd_missing: false,
         };
         for (missing, work) in [(false, 0), (true, 1)] {
             let e = mk(missing);
@@ -2699,6 +2820,110 @@ mod tests {
             let out = classify(vec![c], &known, &HashSet::new(), &HashSet::new(), &mut s);
             assert_eq!(out.len(), work);
         }
+    }
+
+    #[test]
+    fn the_first_recorded_folder_is_the_sessions_folder() {
+        let raw = concat!(
+            r#"{"type":"user","cwd":"/w/proj","message":{"role":"user","content":"start"}}"#,
+            "\n",
+            r#"{"type":"user","cwd":"/w/proj/sub","message":{"role":"user","content":"cd sub"}}"#,
+            "\n",
+        );
+        let p = prepare_text(cand("k", Kind::Claude), raw, true, &Inherited::default()).unwrap();
+        assert_eq!(p.cwd.as_deref(), Some("/w/proj"));
+        // Offload's re-upload sends none (the server keeps it).
+        let p = prepare_text(cand("k", Kind::Claude), raw, false, &Inherited::default()).unwrap();
+        assert_eq!(p.cwd, None);
+    }
+
+    #[test]
+    fn folders_are_canonical_when_they_exist_and_lexical_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(dir.path()).unwrap().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let real_s = plain_path(&real);
+        assert_eq!(
+            upload_cwd(&format!("{real_s}/")).as_deref(),
+            wend_core::paths::normalize_cwd(&real_s).as_deref()
+        );
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert_eq!(
+                upload_cwd(&link.to_string_lossy()),
+                wend_core::paths::normalize_cwd(&real_s),
+                "symlinks resolved"
+            );
+            assert_eq!(
+                upload_cwd("/definitely/gone//proj/").as_deref(),
+                Some("/definitely/gone/proj"),
+                "lexical when gone"
+            );
+            assert_eq!(upload_cwd("/definitely/gone/../etc"), None);
+        }
+        assert_eq!(upload_cwd("relative/dir"), None);
+    }
+
+    #[test]
+    fn the_folder_backfill_is_lexical_and_says_it_checked() {
+        let headers = |p: &Prepared, backfill: bool| {
+            stat_headers(
+                ureq::Agent::new_with_defaults().patch("http://localhost/"),
+                p,
+                backfill,
+            )
+            .headers_ref()
+            .unwrap()
+            .clone()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let real = plain_path(&std::fs::canonicalize(dir.path()).unwrap());
+        let mut p =
+            prepare_text(cand("k", Kind::Claude), "{}\n", true, &Inherited::default()).unwrap();
+        // A folder reached through `..`-free but unresolved spelling: the
+        // backfill sends it as written, normalized, never resolved today.
+        p.cwd = Some(format!("{real}//sub/"));
+        let h = headers(&p, true);
+        assert_eq!(h.get("x-wend-cwd-checked").unwrap(), "1");
+        let sent = h.get("x-wend-cwd").unwrap().to_str().unwrap().to_string();
+        assert_eq!(
+            Some(sent),
+            wend_core::paths::normalize_cwd(&format!("{real}/sub")).map(|c| percent_encode(&c))
+        );
+        // No folder recorded: the attempt is still marked.
+        p.cwd = None;
+        let h = headers(&p, true);
+        assert_eq!(h.get("x-wend-cwd-checked").unwrap(), "1");
+        assert!(h.get("x-wend-cwd").is_none());
+        // Rows that have one get neither.
+        let h = headers(&p, false);
+        assert!(h.get("x-wend-cwd-checked").is_none() && h.get("x-wend-cwd").is_none());
+    }
+
+    #[test]
+    fn unchanged_files_without_a_folder_are_prepared_once() {
+        let e = ManifestFile {
+            original_path: "/p/s.jsonl".into(),
+            received_hash: "h".into(),
+            mtime: 1,
+            size: 10,
+            parse_state: "done".into(),
+            fingerprint_missing: false,
+            cwd_missing: true,
+        };
+        let known: Known = [("/p/s.jsonl", &e)].into_iter().collect();
+        let c = Candidate {
+            mtime: 1,
+            size: 10,
+            ..cand("/p/s.jsonl", Kind::Claude)
+        };
+        let mut s = Summary::default();
+        assert_eq!(
+            classify(vec![c], &known, &HashSet::new(), &HashSet::new(), &mut s).len(),
+            1
+        );
     }
 
     #[test]

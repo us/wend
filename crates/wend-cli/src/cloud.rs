@@ -31,6 +31,8 @@ pub struct Client {
     pub(crate) agent: ureq::Agent,
     /// Uploads stream up to 64 MiB; they get the server's 30-minute window.
     pub(crate) upload_agent: ureq::Agent,
+    /// This machine's id ([`machine_id`]), sent on every request.
+    pub(crate) machine: String,
 }
 
 /// Logged in through the credentials file, or the `WEND_TOKEN` +
@@ -131,6 +133,7 @@ impl Client {
             device_id,
             agent: agent(),
             upload_agent: upload_agent(),
+            machine: machine_id()?,
         })
     }
 
@@ -155,7 +158,8 @@ impl Client {
         let mut req = self
             .agent
             .get(self.url(path))
-            .header("Authorization", self.auth());
+            .header("Authorization", self.auth())
+            .header("x-wend-machine", &self.machine);
         for (k, v) in query {
             req = req.query(*k, *v);
         }
@@ -173,6 +177,7 @@ impl Client {
             .agent
             .post(self.url(path))
             .header("Authorization", self.auth())
+            .header("x-wend-machine", &self.machine)
             .send_json(body)
             .map_err(|e| self.unreachable(e))?;
         json_or_error(resp)
@@ -183,6 +188,7 @@ impl Client {
             .agent
             .delete(self.url(path))
             .header("Authorization", self.auth())
+            .header("x-wend-machine", &self.machine)
             .call()
             .map_err(|e| self.unreachable(e))?;
         json_or_error::<serde_json::Value>(resp).map(|_| ())
@@ -265,6 +271,7 @@ pub fn login(
     let device_name = device_name.unwrap_or_else(default_device_name);
     let resp = agent()
         .post(format!("{server}/v1/enroll"))
+        .header("x-wend-machine", machine_id()?)
         .send_json(serde_json::json!({ "token": token, "device_name": device_name }))
         .map_err(|e| anyhow!("wend cloud unreachable ({server}): {e}"))?;
     #[derive(Deserialize)]
@@ -304,6 +311,82 @@ fn default_device_name() -> String {
         .unwrap_or_else(|| "device".into())
 }
 
+/// 16 random bytes. `ponytail:` std's randomly keyed SipHash instead of a
+/// CSPRNG crate; ids made from it only have to be unique, which the server
+/// checks where it matters.
+pub(crate) fn random_bytes() -> [u8; 16] {
+    use std::hash::{BuildHasher, Hasher};
+    let nanos = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let mut b = [0u8; 16];
+    for (i, chunk) in b.chunks_mut(8).enumerate() {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_usize(i);
+        h.write_u128(nanos);
+        h.write_u32(std::process::id());
+        chunk.copy_from_slice(&h.finish().to_le_bytes());
+    }
+    b
+}
+
+/// This machine's id: 32 random lowercase hex characters, created once in
+/// wend's data folder (next to the credentials) and never deleted, so it
+/// survives logout and login. A folder share is bound to it.
+pub(crate) fn machine_id() -> Result<String> {
+    let creds = config::credentials_path()?;
+    machine_id_at(&creds.parent().unwrap_or(Path::new(".")).join("machine_id"))
+}
+
+fn is_machine_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn machine_id_at(path: &Path) -> Result<String> {
+    for _ in 0..20 {
+        match std::fs::read_to_string(path) {
+            Ok(s) if is_machine_id(s.trim()) => return Ok(s.trim().to_string()),
+            // A file left empty by an older version killed mid-write: absent.
+            Ok(s) if s.trim().is_empty() => {
+                let _ = std::fs::remove_file(path);
+            }
+            Ok(_) => bail!(
+                "{} is not a machine id; delete it and run wend again",
+                path.display()
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+        let dir = path.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        // Written whole to a temp file, then linked into place, which fails
+        // if the id exists: the id file is never empty or half written, and
+        // two processes starting at once agree on one id.
+        let id: String = random_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let tmp = dir.join(format!(".machine_id.{}.{id}", std::process::id()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let written = opts
+            .open(&tmp)
+            .and_then(|mut f| f.write_all(id.as_bytes()).and_then(|_| f.sync_all()))
+            .and_then(|_| std::fs::hard_link(&tmp, path));
+        let _ = std::fs::remove_file(&tmp);
+        match written {
+            Ok(()) => return Ok(id),
+            // Another process won: read its id on the next turn.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e).with_context(|| format!("creating {}", path.display())),
+        }
+    }
+    bail!("could not read {}", path.display())
+}
+
 /// Create or replace a file readable only by this user.
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
@@ -340,6 +423,7 @@ pub fn logout() -> Result<()> {
                 agent()
                     .post(format!("{server}/v1/logout"))
                     .header("Authorization", format!("Bearer {}", c.token))
+                    .header("x-wend-machine", machine_id().unwrap_or_default())
                     .send_empty()
                     .map_err(|e| anyhow!("could not reach {server}: {e}"))
             });
@@ -613,7 +697,8 @@ impl Client {
         let mut req = self
             .agent
             .get(self.url(path))
-            .header("Authorization", self.auth());
+            .header("Authorization", self.auth())
+            .header("x-wend-machine", &self.machine);
         for (k, v) in query {
             req = req.query(*k, *v);
         }
@@ -786,6 +871,36 @@ pub fn write_new(root: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_machine_id_is_made_once_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wend").join("machine_id");
+        let first = machine_id_at(&path).unwrap();
+        assert!(is_machine_id(&first), "{first}");
+        assert_eq!(machine_id_at(&path).unwrap(), first);
+        // Logout deletes only the credentials next to it.
+        std::fs::write(dir.path().join("wend").join("credentials.json"), "{}").unwrap();
+        std::fs::remove_file(dir.path().join("wend").join("credentials.json")).unwrap();
+        assert_eq!(machine_id_at(&path).unwrap(), first);
+        let other = machine_id_at(&dir.path().join("other")).unwrap();
+        assert_ne!(other, first);
+        std::fs::write(&path, "not an id").unwrap();
+        assert!(machine_id_at(&path).is_err());
+        // A stale empty file (an older version killed mid-write) is absent.
+        std::fs::write(&path, "").unwrap();
+        let fresh = machine_id_at(&path).unwrap();
+        assert!(is_machine_id(&fresh));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), fresh);
+        // No temp file is left behind.
+        let left: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".machine_id."))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
 
     #[test]
     fn servers_need_https_except_localhost() {

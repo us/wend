@@ -149,6 +149,27 @@ Short session-id prefixes work everywhere (`wend show f8bd399d`); ambiguous
 prefixes list the candidates. Results are tagged by source
 (`[claude|…]`, `[codex|…]`, `[opencode|…]`).
 
+## Share sessions with a team (wend cloud)
+
+```bash
+wend team create core && wend team add core alice@acme.io   # alice runs `wend team accept`
+wend share                      # inside a repository: its sessions, past and future
+wend share --folder             # in a project folder: every session started in it or below
+wend search --team "why redis"  # search what teammates shared
+wend team ls                    # members, shares, and what is not covered
+wend unshare                    # every share of yours covering this folder, after a confirmation
+```
+`wend share` matches sessions by the repository (root commit and remotes), so
+every checkout of it is covered. Many sessions start in a project folder that
+is not a git repository; `wend share --folder` covers those: every session
+started in the current folder or below it, on this machine only (a folder
+share is bound to the machine that made it, and survives logout and login).
+It refuses folders too broad to mean one project: `/`, your home folder or
+anything above it, and volume or drive roots. Both show who is in the team
+and what would be shared before asking. Sessions synced before this version
+get their folder on the next `wend sync`; teammates never see your folders'
+absolute paths, though transcripts themselves carry file paths.
+
 ## Why is this line here?
 
 ```bash
