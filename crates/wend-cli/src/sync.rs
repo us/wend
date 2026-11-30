@@ -2250,7 +2250,16 @@ mod tests {
         #[cfg(unix)]
         assert!(try_lock_at(&path).unwrap().is_none());
         drop(first);
-        assert!(try_lock_at(&path).unwrap().is_some());
+        // A child forked by a parallel test holds a copy of the descriptor
+        // until it execs, so the release can take a moment to show.
+        let again = (0..100).any(|_| {
+            let got = try_lock_at(&path).unwrap().is_some();
+            if !got {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            got
+        });
+        assert!(again);
     }
 
     #[test]
