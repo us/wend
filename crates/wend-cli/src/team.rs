@@ -4,7 +4,6 @@
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
@@ -64,6 +63,32 @@ struct Team {
     shares: Vec<Share>,
     #[serde(default)]
     uncovered: Vec<Uncovered>,
+    /// The caller's sessions covered by more than one of their shares.
+    #[serde(default)]
+    overlaps: Vec<Overlap>,
+    /// The caller's sessions under one of their shared folders that come
+    /// from another machine (or from before machine ids).
+    #[serde(default)]
+    other_machines: Vec<OtherMachine>,
+}
+
+#[derive(Deserialize)]
+struct Overlap {
+    #[serde(default)]
+    shares: Vec<Value>,
+    sessions: u64,
+}
+
+#[derive(Deserialize)]
+struct OtherMachine {
+    share: Value,
+    device: Option<String>,
+    sessions: u64,
+}
+
+/// An id as text, whether the server sent a number or a string.
+fn id_text(v: &Value) -> String {
+    v.as_str().map_or_else(|| v.to_string(), str::to_string)
 }
 
 #[derive(Deserialize)]
@@ -90,6 +115,21 @@ struct Share {
     remotes: Vec<String>,
     #[serde(default)]
     sessions: Counts,
+    /// `repository` or `folder`.
+    #[serde(default)]
+    kind: String,
+    /// The shared folder: only on the caller's own folder shares.
+    #[serde(default)]
+    folder: Option<String>,
+    /// The caller's own folder share was made on this machine.
+    #[serde(default)]
+    this_machine: Option<bool>,
+}
+
+impl Share {
+    fn is_folder(&self) -> bool {
+        self.kind == "folder" || self.folder.is_some()
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -115,6 +155,18 @@ struct Preview {
     no_fingerprint: u64,
     #[serde(default)]
     already_shared: bool,
+    /// Folder shares: session folders below it that are git repositories.
+    #[serde(default)]
+    repositories: Vec<RepoGroup>,
+    /// Folder shares: sessions with no recorded folder.
+    #[serde(default)]
+    no_folder: u64,
+}
+
+#[derive(Deserialize)]
+struct RepoGroup {
+    path: String,
+    sessions: u64,
 }
 
 #[derive(Deserialize)]
@@ -394,53 +446,103 @@ pub fn run(action: TeamAction) -> Result<()> {
 }
 
 fn ls(all: &Teams, only: Option<&str>) -> Result<()> {
-    for p in &all.pending_for_me {
-        say(&accept_hint(p));
+    for l in ls_lines(all, only)? {
+        say(&l);
     }
+    Ok(())
+}
+
+/// What a share covers, as `team ls` prints it.
+fn share_scope(s: &Share) -> String {
+    if !s.is_folder() {
+        return covers(&s.remotes, &s.root_commit);
+    }
+    match (&s.folder, s.this_machine) {
+        (Some(f), Some(false)) => format!("folder {f}, on another machine"),
+        (Some(f), _) => format!("folder {f}"),
+        (None, _) => "folder".into(),
+    }
+}
+
+fn ls_lines(all: &Teams, only: Option<&str>) -> Result<Vec<String>> {
+    let mut out: Vec<String> = all.pending_for_me.iter().map(accept_hint).collect();
     let list: Vec<&Team> = match only {
         Some(_) => vec![all.pick(only)?],
         None => all.teams.iter().collect(),
     };
     if list.is_empty() && all.pending_for_me.is_empty() {
-        println!("you are in no team yet; `wend team create <name>` starts one");
+        out.push("you are in no team yet; `wend team create <name>` starts one".into());
     }
     for t in list {
-        say(&format!("{}  (you are {})", t.name, t.role));
+        out.push(format!("{}  (you are {})", t.name, t.role));
         let members: Vec<String> = t
             .members
             .iter()
             .map(|m| format!("{} ({})", all.who(&m.email), m.role))
             .collect();
-        say(&format!("  members: {}", members.join(", ")));
+        out.push(format!("  members: {}", members.join(", ")));
         for p in &t.pending {
-            say(&format!(
+            out.push(format!(
                 "  added, not yet accepted: {} (by {})",
                 p.email,
                 all.who(&p.added_by)
             ));
         }
         if t.shares.is_empty() {
-            say("  shares: none yet; a member runs `wend share` inside a repository");
+            out.push(
+                "  shares: none yet; a member runs `wend share` in a repository, or `wend share --folder` in a project folder".into(),
+            );
         } else {
-            say("  shares:");
+            out.push("  shares:".into());
             for s in &t.shares {
-                say(&format!(
+                out.push(format!(
                     "    {}  by {}  {}  ({})",
                     s.name,
                     all.who(&s.member),
                     counts(&s.sessions),
-                    covers(&s.remotes, &s.root_commit)
+                    share_scope(s)
                 ));
             }
         }
         for u in &t.uncovered {
-            say(&format!(
+            out.push(format!(
                 "  not covered: {} ({} sessions) no longer matches your share; run `wend share` there",
                 u.path, u.sessions
             ));
         }
+        let name_of = |id: &str| {
+            t.shares
+                .iter()
+                .find(|s| s.id == id)
+                .map_or_else(|| id.to_string(), |s| s.name.clone())
+        };
+        for o in &t.overlaps {
+            let names: Vec<String> = o.shares.iter().map(|v| name_of(&id_text(v))).collect();
+            out.push(format!(
+                "  {} of your sessions are covered by more than one share: {}",
+                o.sessions,
+                names.join(", ")
+            ));
+        }
+        for m in &t.other_machines {
+            let id = id_text(&m.share);
+            let folder = t
+                .shares
+                .iter()
+                .find(|s| s.id == id)
+                .and_then(|s| s.folder.clone())
+                .unwrap_or_else(|| name_of(&id));
+            let device = m
+                .device
+                .clone()
+                .unwrap_or_else(|| "another machine (or before machine ids)".into());
+            out.push(format!(
+                "  {} sessions from {device} under {folder} are not covered; run `wend share --folder` there",
+                m.sessions
+            ));
+        }
     }
-    Ok(())
+    Ok(out)
 }
 
 // ---------- share / unshare ----------
@@ -467,12 +569,205 @@ fn consent_text(c: &Counts, what: &str, team: &str) -> String {
     )
 }
 
-pub fn share(team: Option<String>, yes: bool) -> Result<()> {
+/// The current folder as shares and uploads write it (canonical, through
+/// `normalize_cwd`).
+fn current_folder() -> Result<String> {
+    let here = here()?;
+    sync::upload_cwd(&here.to_string_lossy())
+        .ok_or_else(|| anyhow!("{} cannot be shared as a folder", here.display()))
+}
+
+/// Folders too broad to share: the root, home or anything above it, a
+/// volume root (`/Volumes/<x>`, `/mnt/<x>`), a drive or network share root.
+/// `folder` and `home` are `normalize_cwd` output.
+fn refuse_folder(folder: &str, home: Option<&str>) -> Result<()> {
+    let parts: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
+    let windows_root = folder.len() == 3 && folder.ends_with(":/");
+    let unc_root = folder.starts_with("//") && parts.len() <= 2;
+    let volume = parts.len() <= 2 && matches!(parts.first(), Some(&"Volumes" | &"mnt" | &"media"));
+    let above_home = home.is_some_and(|h| wend_core::paths::folder_contains(folder, h));
+    if folder == "/" || windows_root || unc_root || volume || above_home {
+        bail!("{folder} is too broad to share; run `wend share --folder` in a project folder");
+    }
+    Ok(())
+}
+
+/// `team <t>: owner ...; members ...`, shown before every consent.
+fn members_line(all: &Teams, t: &Team) -> String {
+    let (owners, members): (Vec<&Member>, Vec<&Member>) =
+        t.members.iter().partition(|m| m.role == "owner");
+    let list = |v: &[&Member]| {
+        v.iter()
+            .map(|m| all.who(&m.email))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!(
+        "team {}: owner {}; members {}",
+        t.name,
+        list(&owners),
+        if members.is_empty() {
+            "none yet".to_string()
+        } else {
+            list(&members)
+        }
+    )
+}
+
+/// This user's home folder, as `normalize_cwd` writes it.
+fn home_folder() -> Option<String> {
+    ["HOME", "USERPROFILE"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+        .and_then(|h| sync::upload_cwd(&h))
+}
+
+/// The folder share's preview and consent, line by line.
+fn folder_consent(all: &Teams, t: &Team, folder: &str, pv: &Preview) -> Vec<String> {
+    let mut total = Counts::default();
+    for g in &pv.groups {
+        total.claude += g.sessions.claude;
+        total.codex += g.sessions.codex;
+        total.opencode += g.sessions.opencode;
+    }
+    let mut out = vec![
+        members_line(all, t),
+        format!(
+            "Share {} sessions (claude {}, codex {}, opencode {}) started in {folder} or below it on this machine, and every future session started there, with everyone in {} now or later.",
+            total.claude + total.codex + total.opencode,
+            total.claude,
+            total.codex,
+            total.opencode,
+            t.name
+        ),
+    ];
+    if !pv.repositories.is_empty() {
+        let repos: Vec<String> = pv
+            .repositories
+            .iter()
+            .map(|r| format!("{} ({})", r.path, r.sessions))
+            .collect();
+        out.push(format!("  includes sessions in: {}", repos.join(", ")));
+    }
+    let mut groups: Vec<&Group> = pv.groups.iter().collect();
+    groups.sort_by_key(|g| {
+        std::cmp::Reverse(g.sessions.claude + g.sessions.codex + g.sessions.opencode)
+    });
+    for g in groups.iter().take(10) {
+        out.push(format!(
+            "  {}  {}  {} to {}",
+            g.path,
+            counts(&g.sessions),
+            day(g.first_ts),
+            day(g.last_ts)
+        ));
+    }
+    if pv.no_folder > 0 {
+        out.push(format!(
+            "  {} older sessions cannot be covered (no recorded folder)",
+            pv.no_folder
+        ));
+    }
+    out.push(
+        "Sessions synced or indexed later will appear too. They can search and read the full transcripts, including tool output such as file contents and command results; transcripts carry file paths and work done outside the folder. Secrets matching known patterns were removed; anything the patterns missed is visible. `wend unshare` hides them from the team at once; copies a teammate already resumed stay on their machine.".into(),
+    );
+    out
+}
+
+/// Share names are at most this many characters (the server's limit).
+const MAX_SHARE_NAME: usize = 64;
+
+/// The share's name, checked before anything is asked or sent.
+fn share_name(name: &str) -> Result<String> {
+    if name.chars().count() > MAX_SHARE_NAME {
+        bail!(
+            "the folder name '{name}' is over {MAX_SHARE_NAME} characters, too long for a share name; rename the folder, then share it"
+        );
+    }
+    Ok(name.to_string())
+}
+
+/// The server answers 409 while some of this machine's uploads have no
+/// recorded folder (or the device has no machine id): its message, then
+/// what fixes it.
+fn sync_hint(e: anyhow::Error) -> anyhow::Error {
+    if status(&e) == Some(409) {
+        e.context("run `wend sync`, then `wend share --folder` again")
+    } else {
+        e
+    }
+}
+
+/// `wend share --folder`: every session started in the current folder or
+/// below it, on this machine.
+fn share_folder(team: Option<String>, yes: bool) -> Result<()> {
+    let client = Client::load()?;
+    let folder = current_folder()?;
+    refuse_folder(&folder, home_folder().as_deref())?;
+    let name = share_name(
+        folder
+            .rsplit('/')
+            .find(|p| !p.is_empty())
+            .unwrap_or("folder"),
+    )?;
+    let all = teams(&client)?;
+    let t = all.pick(team.as_deref())?;
+    let pv: Preview = client
+        .post_json(
+            &format!("/v1/teams/{}/shares/preview", seg(&t.id)),
+            &json!({ "folder": folder }),
+        )
+        .map_err(sync_hint)?;
+    if pv.already_shared {
+        say(&format!(
+            "{folder} is already shared with {}; `wend team ls` shows it",
+            t.name
+        ));
+        return Ok(());
+    }
+    for l in folder_consent(&all, t, &folder, &pv) {
+        say(&l);
+    }
+    if !yes
+        && !confirm(
+            "type `yes` to share: ",
+            "sharing needs your OK: run `wend share --folder` in a terminal to read the preview, or pass --yes",
+        )?
+    {
+        println!("nothing shared");
+        return Ok(());
+    }
+    client
+        .post_json::<Value>(
+            &format!("/v1/teams/{}/shares", seg(&t.id)),
+            &json!({ "name": name, "folder": folder }),
+        )
+        .map_err(sync_hint)?;
+    say(&format!(
+        "shared folder {name} with {}; `wend unshare {name}` stops it",
+        t.name
+    ));
+    Ok(())
+}
+
+pub fn share(team: Option<String>, yes: bool, folder: bool) -> Result<()> {
+    if folder {
+        return share_folder(team, yes);
+    }
     let client = Client::load()?;
     let root = repo_root(&here()?).ok_or_else(|| {
-        anyhow!("not inside a git repository; run `wend share` in the checkout you want to share")
+        let folder = current_folder().unwrap_or_else(|_| ".".into());
+        anyhow!(
+            "not a git repository; to share every session started in {folder} or below it, run `wend share --folder`"
+        )
     })?;
     let (root_commit, remotes) = checkout_fingerprint(&root)?;
+    let name = share_name(
+        &root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "repository".into()),
+    )?;
     let all = teams(&client)?;
     let t = all.pick(team.as_deref())?;
     let body = json!({ "root_commit": root_commit, "remotes": remotes });
@@ -486,24 +781,7 @@ pub fn share(team: Option<String>, yes: bool) -> Result<()> {
         ));
         return Ok(());
     }
-    let (owners, members): (Vec<&Member>, Vec<&Member>) =
-        t.members.iter().partition(|m| m.role == "owner");
-    let list = |v: &[&Member]| {
-        v.iter()
-            .map(|m| all.who(&m.email))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    say(&format!(
-        "team {}: owner {}; members {}",
-        t.name,
-        list(&owners),
-        if members.is_empty() {
-            "none yet".to_string()
-        } else {
-            list(&members)
-        }
-    ));
+    say(&members_line(&all, t));
     let mut total = Counts::default();
     for g in &pv.groups {
         total.claude += g.sessions.claude;
@@ -531,10 +809,6 @@ pub fn share(team: Option<String>, yes: bool) -> Result<()> {
         println!("nothing shared");
         return Ok(());
     }
-    let name = root
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "repository".into());
     client.post_json::<Value>(
         &format!("/v1/teams/{}/shares", seg(&t.id)),
         &json!({ "name": name, "root_commit": root_commit, "remotes": remotes }),
@@ -546,47 +820,152 @@ pub fn share(team: Option<String>, yes: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn unshare(name: Option<String>, team: Option<String>) -> Result<()> {
-    let client = Client::load()?;
-    let all = teams(&client)?;
-    let t = all.pick(team.as_deref())?;
-    // Without `me` the server still refuses anyone else's share.
-    let mine = |s: &&Share| all.me.as_deref().is_none_or(|m| m == s.member);
-    let targets: Vec<&Share> = match &name {
-        Some(n) => t
-            .shares
-            .iter()
-            .filter(mine)
-            .filter(|s| &s.name == n)
-            .collect(),
-        None => {
-            let root = repo_root(&here()?).ok_or_else(|| {
-                anyhow!("name the share (`wend team ls` lists them), or run `wend unshare` inside the repository")
-            })?;
-            let (rc, rs) = checkout_fingerprint(&root)?;
-            t.shares
-                .iter()
-                .filter(mine)
-                .filter(|s| {
-                    (!rc.is_empty() && s.root_commit == rc)
-                        || remote::normalize_set(&s.remotes)
-                            .iter()
-                            .any(|r| rs.contains(r))
-                })
-                .collect()
+/// The caller's shares, in `teams`, that cover a session started in
+/// `folder` (`normalize_cwd` output) with this checkout's fingerprint
+/// (`None` outside a repository): a folder share of this machine at or above
+/// it, or a repository share with the same root commit or a shared remote.
+fn covering<'a>(
+    all: &'a Teams,
+    teams: &[&'a Team],
+    folder: &str,
+    fingerprint: Option<&(String, Vec<String>)>,
+) -> Vec<(&'a Team, &'a Share)> {
+    let mine = |s: &Share| all.me.as_deref().is_none_or(|m| m == s.member);
+    let covers_here = |s: &Share| {
+        if s.is_folder() {
+            s.this_machine == Some(true)
+                && s.folder
+                    .as_deref()
+                    .is_some_and(|f| wend_core::paths::folder_contains(f, folder))
+        } else {
+            fingerprint.is_some_and(|(rc, rs)| {
+                (!rc.is_empty() && s.root_commit == *rc)
+                    || remote::normalize_set(&s.remotes)
+                        .iter()
+                        .any(|r| rs.contains(r))
+            })
         }
     };
-    if targets.is_empty() {
-        bail!(
-            "no share of yours {} in {}; `wend team ls` lists the shares",
-            name.as_deref()
-                .map_or("for this repository".to_string(), |n| format!(
-                    "named '{n}'"
-                )),
-            t.name
-        );
+    teams
+        .iter()
+        .flat_map(|t| t.shares.iter().map(move |s| (*t, s)))
+        .filter(|(_, s)| mine(s) && covers_here(s))
+        .collect()
+}
+
+pub fn unshare(name: Option<String>, team: Option<String>, yes: bool) -> Result<()> {
+    let client = Client::load()?;
+    let all = teams(&client)?;
+    let scope: Vec<&Team> = match team.as_deref() {
+        Some(_) => vec![all.pick(team.as_deref())?],
+        None => all.teams.iter().collect(),
+    };
+    // By name or id, from anywhere: exactly one share, after a confirmation.
+    if let Some(n) = &name {
+        let target = named_share(&all, &scope, n)?;
+        let (t, s) = target;
+        say(&format!(
+            "remove {} in {} ({})?",
+            s.name,
+            t.name,
+            share_scope(s)
+        ));
+        if !yes
+            && !confirm(
+                "type `yes` to remove it: ",
+                "unsharing needs your OK: run `wend unshare` in a terminal, or pass --yes",
+            )?
+        {
+            println!("nothing removed");
+            return Ok(());
+        }
+        return remove(&client, &[target]);
     }
-    for s in targets {
+    // Every share of the caller covering this folder.
+    let folder = current_folder()?;
+    let fingerprint = match repo_root(&here()?) {
+        Some(root) => checkout_fingerprint(&root).ok(),
+        None => None,
+    };
+    let targets = covering(&all, &scope, &folder, fingerprint.as_ref());
+    if targets.is_empty() {
+        bail!("no share of yours covers {folder}; `wend team ls` lists the shares");
+    }
+    say(&format!("shares of yours that cover {folder}:"));
+    for (t, s) in &targets {
+        say(&format!("  {} in {} ({})", s.name, t.name, share_scope(s)));
+    }
+    if !yes
+        && !confirm(
+            "type `yes` to remove them: ",
+            "unsharing needs your OK: run `wend unshare` in a terminal, or pass --yes",
+        )?
+    {
+        println!("nothing removed");
+        return Ok(());
+    }
+    remove(&client, &targets)?;
+    let after = teams(&client)?;
+    let scope: Vec<&Team> = match team.as_deref() {
+        Some(_) => vec![after.pick(team.as_deref())?],
+        None => after.teams.iter().collect(),
+    };
+    let still = covering(&after, &scope, &folder, fingerprint.as_ref());
+    if still.is_empty() {
+        say(&format!("no share of yours covers {folder} now"));
+    } else {
+        for (t, s) in still {
+            say(&format!(
+                "still covered by {} in {} ({})",
+                s.name,
+                t.name,
+                share_scope(s)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The one share of the caller named `n` (or with id `n`) in `scope`; a name
+/// that several shares carry is refused with their ids.
+fn named_share<'a>(all: &'a Teams, scope: &[&'a Team], n: &str) -> Result<(&'a Team, &'a Share)> {
+    let mine = |s: &Share| all.me.as_deref().is_none_or(|m| m == s.member);
+    let found: Vec<(&Team, &Share)> = scope
+        .iter()
+        .flat_map(|t| t.shares.iter().map(move |s| (*t, s)))
+        .filter(|(_, s)| mine(s) && (s.name == n || s.id == n))
+        .collect();
+    match found.as_slice() {
+        [] => bail!("no share of yours named '{n}'; `wend team ls` lists the shares"),
+        [one] => Ok(*one),
+        many => {
+            let list: Vec<String> = many
+                .iter()
+                .map(|(t, s)| {
+                    format!(
+                        "  {}  {} in {} ({})",
+                        s.id,
+                        s.name,
+                        t.name,
+                        if s.is_folder() {
+                            "folder"
+                        } else {
+                            "repository"
+                        }
+                    )
+                })
+                .collect();
+            bail!(
+                "{} shares of yours are named '{n}':\n{}\nrun `wend unshare <id>` for the one to remove",
+                many.len(),
+                list.join("\n")
+            )
+        }
+    }
+}
+
+fn remove(client: &Client, targets: &[(&Team, &Share)]) -> Result<()> {
+    for (t, s) in targets {
         client.delete(&format!("/v1/teams/{}/shares/{}", seg(&t.id), seg(&s.id)))?;
         say(&format!(
             "unshared {} from {}; teammates no longer see its sessions",
@@ -959,19 +1338,7 @@ fn publish(root: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
 /// CSPRNG crate; it only has to be unused in the account, which the server
 /// checks.
 fn new_uuid() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let mut b = [0u8; 16];
-    for (i, chunk) in b.chunks_mut(8).enumerate() {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_usize(i);
-        h.write_u128(nanos);
-        h.write_u32(std::process::id());
-        chunk.copy_from_slice(&h.finish().to_le_bytes());
-    }
+    let mut b = cloud::random_bytes();
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
@@ -1282,6 +1649,179 @@ pub(crate) mod tests {
         assert_eq!(back[0]["snippet"], "x\u{1b}y");
         assert!(!out.contains('\u{1b}'), "serde escapes controls");
         assert_eq!(back[0]["from"], "teammate");
+    }
+
+    fn fixture() -> Teams {
+        serde_json::from_value(json!({
+            "me": "bob@x.io",
+            "pending_for_me": [],
+            "teams": [{
+                "id": 7, "name": "core", "role": "owner",
+                "members": [{"email": "bob@x.io", "role": "owner"}, {"email": "alice@x.io", "role": "member"}],
+                "shares": [
+                    {"id": 1, "member": "bob@x.io", "name": "proj", "kind": "folder",
+                     "folder": "/w/proj", "this_machine": true, "sessions": {"claude": 12}},
+                    {"id": 2, "member": "bob@x.io", "name": "proj-laptop", "kind": "folder",
+                     "folder": "/w/proj", "this_machine": false, "sessions": {"claude": 3}},
+                    {"id": 3, "member": "bob@x.io", "name": "project", "kind": "folder",
+                     "folder": "/w/project", "this_machine": true},
+                    {"id": 4, "member": "alice@x.io", "name": "alice-stuff", "kind": "folder",
+                     "sessions": {"codex": 2}},
+                    {"id": 5, "member": "bob@x.io", "name": "wend", "kind": "repository",
+                     "root_commit": "", "remotes": ["github.com/us/wend"]}
+                ],
+                "overlaps": [{"shares": [1, 5], "sessions": 4}],
+                "other_machines": [{"share": 1, "device": "laptop", "sessions": 3},
+                                   {"share": 1, "device": null, "sessions": 1}]
+            }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn unshare_finds_every_share_of_yours_covering_here() {
+        let all = fixture();
+        let scope: Vec<&Team> = all.teams.iter().collect();
+        let names = |folder: &str, fp: Option<&(String, Vec<String>)>| -> Vec<String> {
+            covering(&all, &scope, folder, fp)
+                .iter()
+                .map(|(_, s)| s.name.clone())
+                .collect()
+        };
+        // Below the folder, on this machine; not the other machine's share,
+        // not the sibling `/w/project`, never a teammate's.
+        assert_eq!(names("/w/proj/api", None), vec!["proj"]);
+        assert_eq!(names("/w/project", None), vec!["project"]);
+        assert!(names("/w/projects", None).is_empty());
+        // A checkout of the shared repository below the folder: both.
+        let fp = (String::new(), vec!["github.com/us/wend".to_string()]);
+        assert_eq!(names("/w/proj/wend", Some(&fp)), vec!["proj", "wend"]);
+    }
+
+    #[test]
+    fn unshare_by_a_shared_name_needs_the_id() {
+        let mut all = fixture();
+        // A second team with a share of the same name.
+        let mut other: Team = serde_json::from_value(json!({
+            "id": 8, "name": "ops", "role": "member",
+            "shares": [{"id": 11, "member": "bob@x.io", "name": "proj", "kind": "repository",
+                        "root_commit": "", "remotes": ["github.com/us/proj"]}]
+        }))
+        .unwrap();
+        other.members.clear();
+        all.teams.push(other);
+        let scope: Vec<&Team> = all.teams.iter().collect();
+        let err = named_share(&all, &scope, "proj")
+            .err()
+            .expect("ambiguous")
+            .to_string();
+        assert!(
+            err.contains("2 shares of yours are named 'proj'")
+                && err.contains("  1  proj in core (folder)")
+                && err.contains("  11  proj in ops (repository)")
+                && err.contains("run `wend unshare <id>`"),
+            "{err}"
+        );
+        assert_eq!(named_share(&all, &scope, "11").unwrap().1.name, "proj");
+        assert_eq!(named_share(&all, &scope, "wend").unwrap().1.id, "5");
+        // Never a teammate's.
+        assert!(named_share(&all, &scope, "alice-stuff").is_err());
+    }
+
+    #[test]
+    fn team_ls_shows_folder_shares_and_the_notes() {
+        let lines = ls_lines(&fixture(), None).unwrap().join("\n");
+        assert!(
+            lines.contains("proj  by you  claude 12, codex 0  (folder /w/proj)"),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("(folder /w/proj, on another machine)"),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("alice-stuff  by alice@x.io  claude 0, codex 2  (folder)"),
+            "{lines}"
+        );
+        assert!(
+            !lines.contains("alice@x.io  claude 0, codex 2  (folder /"),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("4 of your sessions are covered by more than one share: proj, wend"),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("3 sessions from laptop under /w/proj are not covered; run `wend share --folder` there"),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("1 sessions from another machine (or before machine ids) under /w/proj")
+        );
+    }
+
+    #[test]
+    fn the_folder_consent_says_what_is_shared() {
+        let all = fixture();
+        let pv: Preview = serde_json::from_value(json!({
+            "groups": [
+                {"path": "/w/proj", "sessions": {"claude": 8, "codex": 1}, "first_ts": 1_764_000_000_000i64, "last_ts": 1_764_500_000_000i64},
+                {"path": "/w/proj/api", "sessions": {"claude": 4}, "first_ts": null, "last_ts": null}
+            ],
+            "repositories": [{"path": "/w/proj/api", "sessions": 4}],
+            "no_folder": 3,
+            "already_shared": false
+        }))
+        .unwrap();
+        let lines = folder_consent(&all, &all.teams[0], "/w/proj", &pv);
+        assert_eq!(lines[0], "team core: owner you; members alice@x.io");
+        assert_eq!(
+            lines[1],
+            "Share 13 sessions (claude 12, codex 1, opencode 0) started in /w/proj or below it on this machine, and every future session started there, with everyone in core now or later."
+        );
+        assert_eq!(lines[2], "  includes sessions in: /w/proj/api (4)");
+        assert!(
+            lines[3].starts_with("  /w/proj  claude 8, codex 1  2025-"),
+            "{}",
+            lines[3]
+        );
+        assert_eq!(
+            lines[5],
+            "  3 older sessions cannot be covered (no recorded folder)"
+        );
+        let last = lines.last().unwrap();
+        assert!(last.starts_with("Sessions synced or indexed later will appear too."));
+        assert!(last.contains("transcripts carry file paths and work done outside the folder"));
+        assert!(last.contains("anything the patterns missed is visible"));
+    }
+
+    #[test]
+    fn broad_folders_are_refused() {
+        let home = Some("/Users/ada");
+        for bad in [
+            "/",
+            "/Users",
+            "/Users/ada",
+            "/Volumes/Backup",
+            "/Volumes",
+            "/mnt/data",
+            "/media/usb",
+            "C:/",
+            "//server/share",
+        ] {
+            assert!(refuse_folder(bad, home).is_err(), "{bad}");
+        }
+        for ok in [
+            "/Users/ada/projects/acme",
+            "/Users/adam",
+            "/Volumes/Backup/work",
+            "C:/work/acme",
+            "//server/share/acme",
+        ] {
+            assert!(refuse_folder(ok, home).is_ok(), "{ok}");
+        }
+        let e = refuse_folder("/", home).unwrap_err().to_string();
+        assert!(e.contains("too broad"), "{e}");
     }
 
     #[test]

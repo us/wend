@@ -308,17 +308,25 @@ pub enum Command {
         /// The team (needed when you are in more than one).
         #[arg(long)]
         team: Option<String>,
+        /// Share every session started in this folder or below it, on this
+        /// machine, instead of a git repository's.
+        #[arg(long)]
+        folder: bool,
         /// Skip the confirmation (read the preview first).
         #[arg(long)]
         yes: bool,
     },
     /// Stop sharing: by share name, or this repository's shares when run inside it.
     Unshare {
-        /// Share name, as `wend team ls` prints it.
+        /// Share name or id, as `wend team ls` prints it. Without one: every
+        /// share of yours that covers this folder, after a confirmation.
         name: Option<String>,
-        /// The team (needed when you are in more than one).
+        /// Only this team.
         #[arg(long)]
         team: Option<String>,
+        /// Remove the covering shares without asking.
+        #[arg(long)]
+        yes: bool,
     },
     /// Connect this machine to wend cloud with a one-time enrollment token.
     Login {
