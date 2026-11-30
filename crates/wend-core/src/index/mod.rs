@@ -141,6 +141,39 @@ pub fn assemble(
     }
 }
 
+/// A Claude Code transcript's session id: its file stem.
+fn claude_session_id(path: &Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// A Codex rollout's id when no `session_meta` names one: the file name
+/// without `.jsonl` / `.jsonl.zst`.
+fn codex_name_session_id(file_path: &str) -> String {
+    let name = Path::new(file_path)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name = name.strip_suffix(".zst").unwrap_or(&name);
+    name.strip_suffix(".jsonl").unwrap_or(name).to_string()
+}
+
+/// The session id the index gives a transcript of `source` (`claude`,
+/// `codex`, `opencode`) at `file_path` with this text, so other code (the
+/// sync fork guard) never disagrees with the index.
+pub fn session_id_of(source: &str, file_path: &str, text: &str) -> String {
+    match source {
+        "codex" => crate::parser::codex::meta_session_id(text)
+            .unwrap_or_else(|| codex_name_session_id(file_path)),
+        "opencode" => file_path
+            .strip_prefix("opencode:")
+            .unwrap_or(file_path)
+            .to_string(),
+        _ => claude_session_id(Path::new(file_path)),
+    }
+}
+
 /// Discover top-level session files: `projects_dir/<encoded>/<session>.jsonl`.
 /// Single-level only — files under `<session>/subagents` etc. are NOT included.
 pub fn discover_top_level(projects_dir: &Path) -> Result<Vec<PathBuf>> {
@@ -267,10 +300,7 @@ pub fn index_files(
             .map(|(path, file_path, stat)| {
                 let parsed = parse_file(&path)?;
                 let skipped = parsed.skipped_count();
-                let session_id = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let session_id = claude_session_id(&path);
                 let fallback_name = path
                     .parent()
                     .and_then(|p| p.file_name())
@@ -379,14 +409,9 @@ pub fn assemble_codex(
         }
     }
 
-    let session_id = parsed.session_id.unwrap_or_else(|| {
-        let name = Path::new(&file_path)
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let name = name.strip_suffix(".zst").unwrap_or(&name);
-        name.strip_suffix(".jsonl").unwrap_or(name).to_string()
-    });
+    let session_id = parsed
+        .session_id
+        .unwrap_or_else(|| codex_name_session_id(&file_path));
     let project_path = parsed.cwd;
     let project_name = project_path
         .as_ref()
@@ -544,6 +569,25 @@ fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
 #[cfg(test)]
 mod subagent_tests {
     use super::*;
+
+    #[test]
+    fn session_id_of_agrees_with_the_index() {
+        let codex = concat!(
+            "{\"type\":\"turn_context\",\"payload\":{}}\n",
+            "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/w\"}}\n",
+            "{\"type\":\"session_meta\",\"payload\":{\"session_id\":\"first\"}}\n",
+            "{\"type\":\"session_meta\",\"payload\":{\"session_id\":\"second\"}}\n",
+        );
+        let parsed = crate::parser::codex::parse_codex_reader(std::io::Cursor::new(codex));
+        assert_eq!(parsed.session_id.as_deref(), Some("first"));
+        assert_eq!(session_id_of("codex", "/c/rollout-x.jsonl", codex), "first");
+        assert_eq!(
+            session_id_of("codex", "/c/rollout-x.jsonl.zst", "{}\n"),
+            "rollout-x"
+        );
+        assert_eq!(session_id_of("claude", "/p/-w/abc.jsonl", ""), "abc");
+        assert_eq!(session_id_of("opencode", "opencode:ses_1", ""), "ses_1");
+    }
 
     #[test]
     fn compressed_codex_rollouts_are_found_once_and_read_like_plain_ones() {

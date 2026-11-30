@@ -82,8 +82,10 @@ pub fn search(
     let mut grouped = Vec::with_capacity(limit);
 
     if filters.role.is_none() {
-        for hit in store.search_titles_raw(&all_terms, limit, filters)? {
+        for mut hit in store.search_titles_raw(&all_terms, limit, filters)? {
             if seen.insert(hit.session_id.clone()) {
+                hit.tier = "title".into();
+                hit.score = hit.rank;
                 grouped.push(hit);
                 if grouped.len() >= limit {
                     return Ok(grouped);
@@ -98,8 +100,17 @@ pub fn search(
     const RAW_CAP: usize = 50_000;
     let raw_limit = limit.saturating_mul(20).max(limit).min(RAW_CAP);
     let mut body = store.search_raw(&any_term, raw_limit, filters)?;
-    let score = |h: &SearchHit| h.rank * recency_factor(h.last_ts, now_ms) * source_weight(h);
-    body.sort_by(|a, b| score(a).total_cmp(&score(b)));
+    for h in &mut body {
+        h.tier = "body".into();
+        h.score = h.rank * recency_factor(h.last_ts, now_ms) * source_weight(h);
+    }
+    // Ties: newer session first, then session id, so results are stable.
+    body.sort_by(|a, b| {
+        a.score
+            .total_cmp(&b.score)
+            .then(b.last_ts.cmp(&a.last_ts))
+            .then(a.session_id.cmp(&b.session_id))
+    });
     for hit in body {
         if seen.insert(hit.session_id.clone()) {
             grouped.push(hit);

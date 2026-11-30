@@ -57,6 +57,51 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// `wend team ...`. A team may be left out when you are in exactly one.
+#[derive(Debug, Subcommand)]
+pub enum TeamAction {
+    /// Create a team; you become its owner.
+    Create {
+        /// Team name.
+        name: String,
+    },
+    /// Add an account by email (owner only); it joins once it accepts.
+    Add {
+        /// [TEAM] EMAIL
+        #[arg(required = true, num_args = 1..=2, value_names = ["TEAM", "EMAIL"])]
+        args: Vec<String>,
+    },
+    /// Accept a team you were added to.
+    Accept {
+        /// Team name (needed when several are waiting).
+        team: Option<String>,
+    },
+    /// Remove a member (owner only); their shares in the team go too.
+    Remove {
+        /// [TEAM] EMAIL
+        #[arg(required = true, num_args = 1..=2, value_names = ["TEAM", "EMAIL"])]
+        args: Vec<String>,
+    },
+    /// Leave a team; your shares in it go too.
+    Leave {
+        /// Team name.
+        team: Option<String>,
+    },
+    /// Delete a team with its memberships and shares (owner only).
+    Delete {
+        /// Team name.
+        team: Option<String>,
+        /// Skip the confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// List your teams: members, pending adds, shares.
+    Ls {
+        /// Only this team.
+        team: Option<String>,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Build or update the local index from Claude Code, Codex, and opencode history.
@@ -106,6 +151,17 @@ pub enum Command {
         /// Search the local index even when logged in to wend cloud.
         #[arg(long)]
         local: bool,
+        /// Search your team's shared sessions; `--team=<name>` when you are
+        /// in more than one. Also matches tool output inside messages.
+        #[arg(
+            long,
+            value_name = "TEAM",
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "",
+            conflicts_with_all = ["local", "live", "semantic", "cloud"]
+        )]
+        team: Option<String>,
     },
     /// Find how you reacted in similar past situations.
     ///
@@ -184,6 +240,15 @@ pub enum Command {
         /// Use the local index only.
         #[arg(long)]
         local: bool,
+        /// Look only in this team's shared sessions (exact id).
+        #[arg(long, conflicts_with_all = ["local", "recovered"])]
+        team: Option<String>,
+        /// The teammate whose session it is, when two have the same id.
+        #[arg(long, value_name = "EMAIL", conflicts_with = "local")]
+        member: Option<String>,
+        /// Include tool calls and results in a teammate's session.
+        #[arg(long)]
+        tools: bool,
     },
     /// Show the worktree/subagent topology for a project.
     Tree {
@@ -206,6 +271,37 @@ pub enum Command {
         /// original directory does not exist on this machine.
         #[arg(long)]
         cwd: Option<std::path::PathBuf>,
+        /// Look only in this team's shared sessions (exact id).
+        #[arg(long, conflicts_with = "local")]
+        team: Option<String>,
+        /// The teammate whose session it is, when two have the same id.
+        #[arg(long, value_name = "EMAIL", conflicts_with = "local")]
+        member: Option<String>,
+        /// Fork a teammate's session without asking.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Create and manage teams of wend cloud accounts.
+    Team {
+        #[command(subcommand)]
+        action: TeamAction,
+    },
+    /// Share this repository's sessions, past and future, with a team.
+    Share {
+        /// The team (needed when you are in more than one).
+        #[arg(long)]
+        team: Option<String>,
+        /// Skip the confirmation (read the preview first).
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Stop sharing: by share name, or this repository's shares when run inside it.
+    Unshare {
+        /// Share name, as `wend team ls` prints it.
+        name: Option<String>,
+        /// The team (needed when you are in more than one).
+        #[arg(long)]
+        team: Option<String>,
     },
     /// Connect this machine to wend cloud with a one-time enrollment token.
     Login {

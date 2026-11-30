@@ -138,6 +138,23 @@ pub fn parse_codex_reader<R: BufRead>(reader: R) -> CodexFile {
     out
 }
 
+/// The id a `session_meta` record names (`payload.session_id`).
+fn meta_payload_id(obj: &Value) -> Option<String> {
+    obj.pointer("/payload/session_id")
+        .and_then(Value::as_str)
+        .map(String::from)
+}
+
+/// The session id [`parse_codex_reader`] would find in this rollout text:
+/// the first `session_meta` record that names one. Reads only those lines.
+pub fn meta_session_id(text: &str) -> Option<String> {
+    text.lines()
+        .filter(|l| l.contains("session_meta"))
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v.get("type").and_then(Value::as_str) == Some("session_meta"))
+        .find_map(|v| meta_payload_id(&v))
+}
+
 fn route_codex_line(
     obj: &Value,
     line_no: usize,
@@ -150,10 +167,7 @@ fn route_codex_line(
         "session_meta" => {
             let p = obj.get("payload");
             if file.session_id.is_none() {
-                file.session_id = p
-                    .and_then(|p| p.get("session_id"))
-                    .and_then(Value::as_str)
-                    .map(String::from);
+                file.session_id = meta_payload_id(obj);
             }
             if file.cwd.is_none() {
                 file.cwd = p

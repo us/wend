@@ -79,6 +79,9 @@ pub(crate) struct Candidate {
 pub(crate) struct Manifest {
     files: Vec<ManifestFile>,
     tombstones: Vec<String>,
+    /// The account's fork session ids (forks made by `wend resume`).
+    #[serde(default)]
+    forks: Vec<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -89,6 +92,9 @@ pub(crate) struct ManifestFile {
     size: i64,
     #[serde(default)]
     parse_state: String,
+    /// No fingerprint yet and never checked: prepared once even if unchanged.
+    #[serde(default)]
+    fingerprint_missing: bool,
 }
 
 type Known<'a> = HashMap<&'a str, &'a ManifestFile>;
@@ -146,7 +152,7 @@ fn opencode_changed(known: &Known, export: bool) -> Result<(Vec<Candidate>, usiz
         let key = index::opencode::opencode_file_path(id);
         let is_changed = known
             .get(key.as_str())
-            .is_none_or(|m| m.mtime != updated.saturating_mul(1_000_000));
+            .is_none_or(|m| m.mtime != updated.saturating_mul(1_000_000) || m.fingerprint_missing);
         if is_changed {
             changed.set(changed.get() + 1);
         }
@@ -190,7 +196,7 @@ fn classify(
             ));
         } else if known
             .get(c.key.as_str())
-            .is_some_and(|m| m.mtime == c.mtime && m.size == c.size)
+            .is_some_and(|m| m.mtime == c.mtime && m.size == c.size && !m.fingerprint_missing)
         {
             s.unchanged += 1;
         } else {
@@ -231,17 +237,25 @@ pub(crate) struct Prepared {
     /// Dropped tool outputs, images and binaries (content lost beyond hits).
     dropped: usize,
     fingerprint: Option<Fingerprint>,
+    /// Lines blanked because a fork inherited them.
+    blanked: usize,
+    /// A blanked line carried an identity: the upload is `x-wend-partial`,
+    /// it cannot be resumed elsewhere, and offload keeps the file.
+    partial: bool,
+    /// Offload's re-upload: no fingerprint headers, and the server keeps the
+    /// previous row's fingerprint (`x-wend-keep-fingerprint: 1`).
+    keep_fingerprint: bool,
 }
 
 #[derive(Clone)]
-struct Fingerprint {
-    root_commit: Option<String>,
-    remotes: Vec<String>,
+pub(crate) struct Fingerprint {
+    pub(crate) root_commit: Option<String>,
+    pub(crate) remotes: Vec<String>,
 }
 
 /// Scrub a whole transcript line by line (from its first line, so the
 /// scrubber sees every tool call before its result), hash and compress it.
-fn prepare(mut c: Candidate) -> Result<Prepared> {
+fn prepare(mut c: Candidate, inh: &Inherited) -> Result<Prepared> {
     let raw = match (c.bytes.take(), &c.path) {
         (Some(b), _) => String::from_utf8(b)?,
         (None, Some(path)) => {
@@ -251,10 +265,26 @@ fn prepare(mut c: Candidate) -> Result<Prepared> {
         }
         (None, None) => bail!("nothing to read for {}", c.key),
     };
-    prepare_text(c, &raw, true)
+    prepare_text(c, &raw, true, inh)
 }
 
-fn prepare_text(c: Candidate, raw: &str, with_fingerprint: bool) -> Result<Prepared> {
+/// Every upload (sync, background sync, offload's re-upload) goes through
+/// here: the fork guard and the blanking of inherited lines run before
+/// scrubbing, on the raw local text.
+fn prepare_text(
+    c: Candidate,
+    raw: &str,
+    with_fingerprint: bool,
+    inh: &Inherited,
+) -> Result<Prepared> {
+    if !inh.forks.is_empty() {
+        let id = index::session_id_of(c.kind.source(), &c.key, raw);
+        if inh.forks.contains(&id) && !inh.sessions.contains(&id) {
+            return Err(ForeignFork(c.key).into());
+        }
+    }
+    let (blanked_text, blanked, partial) = inh.blank(raw, c.kind, &c.key)?;
+    let raw = blanked_text.as_deref().unwrap_or(raw);
     let mut scrubber = Scrubber::new(Format::from_source(c.kind.source()));
     let mut out = String::with_capacity(raw.len());
     let mut hits: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -297,7 +327,377 @@ fn prepare_text(c: Candidate, raw: &str, with_fingerprint: bool) -> Result<Prepa
         compressed,
         hits,
         dropped,
+        blanked,
+        partial,
+        keep_fingerprint: false,
     })
+}
+
+// ---------- inherited lines (forks) ----------
+
+/// A fork's file on a machine whose ledger does not know it (for example a
+/// `~/.claude` copied without the ledger): never uploaded from here.
+#[derive(Debug)]
+pub(crate) struct ForeignFork(String);
+
+impl std::fmt::Display for ForeignFork {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: this fork was copied from another machine; resume it on the machine that made it",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for ForeignFork {}
+
+/// Claude Code record types that carry settings, not conversation: they
+/// never enter the ledger, so one fork cannot mark other sessions partial.
+pub(crate) const SETTINGS_TYPES: [&str; 6] = [
+    "atis-latch",
+    "mode",
+    "permission-mode",
+    "isolation-latch",
+    "tools-used",
+    "data-flow-incomplete",
+];
+
+/// Keys a fork rewrites; dropped before hashing so a line hashes the same
+/// in the origin, the fork and any copy the agent makes under another id.
+const VOLATILE_KEYS: [&str; 4] = ["cwd", "sessionId", "session_id", "thread_id"];
+
+/// The ledger hash of one transcript line: SHA-256 of the JSON with the
+/// volatile keys removed at any depth and keys sorted, or of the line as is
+/// when it is not JSON. `None` for an empty line.
+pub(crate) fn line_hash(line: &str) -> Option<String> {
+    hash_line(line, false)
+}
+
+/// A Codex line's second ledger hash: as [`line_hash`], with the top-level
+/// `timestamp` removed too, because Codex restamps every line it copies into
+/// a forked rollout. Only compared in such derived rollouts, so repeated
+/// events in the forker's own files never collide. `None` for non-JSON.
+pub(crate) fn loose_hash(line: &str) -> Option<String> {
+    hash_line(line, true)
+}
+
+fn hash_line(line: &str, drop_timestamp: bool) -> Option<String> {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    if line.trim().is_empty() {
+        return None;
+    }
+    let canon = match serde_json::from_str::<serde_json::Value>(line) {
+        Ok(mut v) => {
+            if drop_timestamp {
+                v.as_object_mut()?.remove("timestamp");
+            }
+            serde_json::to_string(&canonical(v)).ok()?
+        }
+        Err(_) if drop_timestamp => return None,
+        Err(_) => line.to_string(),
+    };
+    Some(format!("{:x}", Sha256::digest(canon.as_bytes())))
+}
+
+/// Every `session_meta.payload.forked_from_id` in a Codex rollout.
+fn forked_from_ids(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| l.contains("forked_from_id"))
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v.get("type").and_then(|t| t.as_str()) == Some("session_meta"))
+        .filter_map(|v| {
+            v.pointer("/payload/forked_from_id")
+                .and_then(|i| i.as_str())
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+fn canonical(v: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Value::Object(m) => {
+            let sorted: BTreeMap<String, Value> = m
+                .into_iter()
+                .filter(|(k, _)| !VOLATILE_KEYS.contains(&k.as_str()))
+                .map(|(k, v)| (k, canonical(v)))
+                .collect();
+            Value::Object(sorted.into_iter().collect())
+        }
+        Value::Array(a) => Value::Array(a.into_iter().map(canonical).collect()),
+        other => other,
+    }
+}
+
+/// The local ledger (`inherited.jsonl`) and the manifest's fork ids, loaded
+/// once per run under the sync lock.
+#[derive(Default)]
+pub(crate) struct Inherited {
+    hashes: HashSet<String>,
+    /// Codex hashes without the top-level timestamp ([`loose_hash`]).
+    loose: HashSet<String>,
+    /// Fork session ids this machine made.
+    sessions: HashSet<String>,
+    /// The account's fork session ids, from the manifest.
+    forks: HashSet<String>,
+    /// Codex rollouts already found to descend from a fork made here.
+    derived_ids: HashSet<String>,
+    /// Where to follow a Codex `forked_from_id` chain through local rollouts.
+    codex_root: Option<PathBuf>,
+    rollouts: OnceLock<Vec<PathBuf>>,
+    /// The ledger file, where newly found derived rollouts are recorded.
+    ledger: Option<PathBuf>,
+    /// Derived rollouts found in this run; the lock also orders their writes.
+    found: Mutex<HashSet<String>>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct LedgerEntry {
+    session: String,
+    hashes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    loose: Vec<String>,
+    /// A Codex rollout descending from a fork made here (no hashes): its
+    /// descendants match through it even once its file is gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    derived: bool,
+}
+
+impl Inherited {
+    /// A missing ledger is empty; an unreadable one is an error (failing
+    /// open would upload a teammate's lines).
+    fn load(path: &Path, forks: &[String]) -> Result<Inherited> {
+        let mut inh = Inherited {
+            forks: forks.iter().cloned().collect(),
+            ledger: Some(path.to_path_buf()),
+            ..Default::default()
+        };
+        let raw = match std::fs::read_to_string(path) {
+            Ok(r) => r,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(inh),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        // A last line without its newline was never completed, so its fork
+        // was never published: ignored.
+        for line in raw
+            .split_inclusive('\n')
+            .filter(|l| l.ends_with('\n') && !l.trim().is_empty())
+        {
+            let e: LedgerEntry = serde_json::from_str(line)
+                .with_context(|| format!("corrupt line in {}", path.display()))?;
+            if e.derived {
+                inh.derived_ids.insert(e.session);
+            } else {
+                inh.sessions.insert(e.session);
+            }
+            inh.hashes.extend(e.hashes);
+            inh.loose.extend(e.loose);
+        }
+        Ok(inh)
+    }
+
+    /// Does this Codex rollout descend from a fork made here? Its
+    /// `forked_from_id` chain, followed through local rollouts, reaches a
+    /// ledgered fork id.
+    /// Returns the intermediate rollout ids the chain went through (empty
+    /// when the file's own parent is known), or `None` when not derived.
+    fn derived(&self, text: &str) -> Option<Vec<String>> {
+        let mut todo: Vec<(String, Vec<String>)> = forked_from_ids(text)
+            .into_iter()
+            .map(|id| (id, Vec::new()))
+            .collect();
+        let mut seen = HashSet::new();
+        while let Some((id, via)) = todo.pop() {
+            if self.sessions.contains(&id)
+                || self.derived_ids.contains(&id)
+                || self.found.lock().is_ok_and(|f| f.contains(&id))
+            {
+                return Some(via);
+            }
+            if !seen.insert(id.clone()) || seen.len() > 64 {
+                continue;
+            }
+            for path in self.rollouts().iter().filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().contains(id.as_str()))
+            }) {
+                let mut parent = String::new();
+                let read = std::fs::File::open(path)
+                    .and_then(|f| rollout_reader(path, f))
+                    .and_then(|mut r| r.read_to_string(&mut parent));
+                if read.is_ok() {
+                    let mut next = via.clone();
+                    next.push(id.clone());
+                    todo.extend(
+                        forked_from_ids(&parent)
+                            .into_iter()
+                            .map(|p| (p, next.clone())),
+                    );
+                }
+            }
+        }
+        None
+    }
+
+    /// Record a derived rollout's own id in the ledger (fsynced), once.
+    fn record_derived(&self, id: &str) -> Result<()> {
+        if self.derived_ids.contains(id) || self.sessions.contains(id) {
+            return Ok(());
+        }
+        let mut found = self
+            .found
+            .lock()
+            .map_err(|_| anyhow::anyhow!("ledger lock poisoned"))?;
+        if found.contains(id) {
+            return Ok(());
+        }
+        if let Some(path) = &self.ledger {
+            record_entry(
+                path,
+                &LedgerEntry {
+                    session: id.to_string(),
+                    derived: true,
+                    ..Default::default()
+                },
+            )?;
+        }
+        found.insert(id.to_string());
+        Ok(())
+    }
+
+    fn rollouts(&self) -> &[PathBuf] {
+        self.rollouts.get_or_init(|| {
+            self.codex_root
+                .as_deref()
+                .and_then(|r| index::discover_codex(r).ok())
+                .unwrap_or_default()
+        })
+    }
+
+    /// Replace every line whose hash is in the ledger by an empty line (line
+    /// numbers stay). Returns the new text (`None` when nothing changed), how
+    /// many lines were blanked, and whether one of them carried an identity
+    /// (a Claude Code `uuid`, or any line of another source).
+    fn blank(&self, raw: &str, kind: Kind, key: &str) -> Result<(Option<String>, usize, bool)> {
+        if self.hashes.is_empty() {
+            return Ok((None, 0, false));
+        }
+        let chain = (kind == Kind::Codex && !self.loose.is_empty())
+            .then(|| self.derived(raw))
+            .flatten();
+        let derived = chain.is_some();
+        // Every id on the chain, so a later-deleted intermediate never breaks
+        // a descendant's check.
+        for id in chain.into_iter().flatten() {
+            self.record_derived(&id)?;
+        }
+        if derived {
+            self.record_derived(&index::session_id_of("codex", key, raw))?;
+        }
+        let mut out = String::with_capacity(raw.len());
+        let (mut n, mut partial) = (0, false);
+        for line in raw.split_inclusive('\n') {
+            let body = line.strip_suffix('\n').unwrap_or(line);
+            if line_hash(body).is_some_and(|h| self.hashes.contains(&h))
+                || (derived && loose_hash(body).is_some_and(|h| self.loose.contains(&h)))
+            {
+                n += 1;
+                partial |= kind.source() != "claude"
+                    || serde_json::from_str::<serde_json::Value>(body)
+                        .is_ok_and(|v| v.get("uuid").is_some());
+                out.push_str(&line[body.len()..]);
+            } else {
+                out.push_str(line);
+            }
+        }
+        Ok(((n > 0).then_some(out), n, partial))
+    }
+}
+
+/// Append one fork's inherited hashes to the ledger, fsynced (and its folder
+/// too when the file is new) before the transcript is published.
+pub(crate) fn record_inherited(
+    session: &str,
+    hashes: Vec<String>,
+    loose: Vec<String>,
+) -> Result<()> {
+    record_inherited_at(&state_path("inherited.jsonl")?, session, hashes, loose)
+}
+
+fn record_inherited_at(
+    path: &Path,
+    session: &str,
+    hashes: Vec<String>,
+    loose: Vec<String>,
+) -> Result<()> {
+    record_entry(
+        path,
+        &LedgerEntry {
+            session: session.to_string(),
+            hashes,
+            loose,
+            derived: false,
+        },
+    )
+}
+
+fn record_entry(path: &Path, entry: &LedgerEntry) -> Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let new = !path.exists();
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true).read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    // Drop a line a crash left without its newline, so this one starts clean.
+    let mut old = Vec::new();
+    f.read_to_end(&mut old)?;
+    let keep = old.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1) as u64;
+    f.set_len(keep)?;
+    let mut line = serde_json::to_string(entry)?;
+    line.push('\n');
+    if let Err(e) = f.write_all(line.as_bytes()).and_then(|_| f.sync_all()) {
+        // Back to the old length: a torn entry must not block later loads.
+        let _ = f.set_len(keep);
+        return Err(e).with_context(|| format!("writing {}", path.display()));
+    }
+    #[cfg(unix)]
+    if new {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = new;
+    Ok(())
+}
+
+/// Load the ledger and the manifest's fork ids.
+fn load_inherited(m: &Manifest, dry_run: bool) -> Result<Inherited> {
+    open_inherited(
+        &state_path("inherited.jsonl")?,
+        &m.forks,
+        config::codex_sessions_dir().ok(),
+        dry_run,
+    )
+}
+
+/// A dry run never writes the ledger: derived ids it finds stay in memory.
+fn open_inherited(
+    path: &Path,
+    forks: &[String],
+    codex_root: Option<PathBuf>,
+    dry_run: bool,
+) -> Result<Inherited> {
+    let mut inh = Inherited::load(path, forks)?;
+    inh.codex_root = codex_root;
+    if dry_run {
+        inh.ledger = None;
+    }
+    Ok(inh)
 }
 
 /// The working directory a transcript line records, if any (Claude Code
@@ -331,7 +731,7 @@ fn fingerprint(cwd: &str) -> Option<Fingerprint> {
     found
 }
 
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -349,7 +749,7 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn compute_fingerprint(dir: &Path) -> Option<Fingerprint> {
+pub(crate) fn compute_fingerprint(dir: &Path) -> Option<Fingerprint> {
     if !dir.is_absolute() || !dir.is_dir() {
         return None;
     }
@@ -366,16 +766,33 @@ fn compute_fingerprint(dir: &Path) -> Option<Fingerprint> {
         v.sort();
         v.into_iter().next().map(|(_, h)| h)
     });
-    let remotes: Vec<String> = git(dir, &["remote", "-v"])
+    // `origin` first, then the others sorted. NUL-separated, so a URL with
+    // spaces stays whole.
+    let top = git(dir, &["rev-parse", "--show-toplevel"])
+        .map(|t| PathBuf::from(t.trim_end_matches(['\n', '\r'])))
+        .unwrap_or_else(|| dir.to_path_buf());
+    let remotes: Vec<String> = git(dir, &["config", "-z", "--get-regexp", r"^remote\..*\.url$"])
         .map(|r| {
-            let set: BTreeSet<String> = r
-                .lines()
-                .filter(|l| l.ends_with("(fetch)"))
-                .filter_map(|l| l.split_whitespace().nth(1))
-                .map(strip_userinfo)
-                .map(|u| wend_core::scrub::text(&u).0)
+            let mut v: Vec<(bool, String)> = r
+                .split('\0')
+                .filter_map(|entry| {
+                    let (key, url) = entry.split_once('\n')?;
+                    let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
+                    let url = resolve_local(&top, url);
+                    Some((
+                        name != "origin",
+                        wend_core::scrub::text(&strip_userinfo(&url)).0,
+                    ))
+                })
                 .collect();
-            set.into_iter().collect()
+            v.sort();
+            let mut out: Vec<String> = Vec::new();
+            for (_, u) in v {
+                if !out.contains(&u) {
+                    out.push(u);
+                }
+            }
+            out
         })
         .unwrap_or_default();
     if root_commit.is_none() && remotes.is_empty() {
@@ -385,6 +802,23 @@ fn compute_fingerprint(dir: &Path) -> Option<Fingerprint> {
         root_commit,
         remotes,
     })
+}
+
+/// A relative local-path remote (`../origin`), resolved against the
+/// repository root as git does, so two checkouts with different `../origin`
+/// repositories never match. URLs and scp forms are returned unchanged.
+fn resolve_local(top: &Path, url: &str) -> String {
+    let scp = url
+        .split_once(':')
+        .is_some_and(|(left, _)| left.len() > 1 && !left.contains(['/', '\\']));
+    if url.is_empty() || url.contains("://") || scp || Path::new(url).is_absolute() {
+        return url.to_string();
+    }
+    let joined = top.join(url);
+    std::fs::canonicalize(&joined)
+        .unwrap_or(joined)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// `https://user:token@host/x` -> `https://host/x` (credentials never leave).
@@ -502,7 +936,7 @@ pub(crate) fn forget_offloaded(target: &Path) -> Result<()> {
 
 /// Held for a whole sync or offload; a second one is refused. The OS releases
 /// it if the process dies, so a crash never blocks later runs.
-struct Lock(#[allow(dead_code)] std::fs::File);
+pub(crate) struct Lock(#[allow(dead_code)] std::fs::File);
 
 fn try_lock_at(path: &Path) -> Result<Option<Lock>> {
     if let Some(dir) = path.parent() {
@@ -527,6 +961,21 @@ fn try_lock_at(path: &Path) -> Result<Option<Lock>> {
     Ok(Some(Lock(file)))
 }
 
+/// The sync lock, waiting up to `secs` for a running sync or offload.
+pub(crate) fn lock_wait(secs: u64) -> Result<Lock> {
+    let path = state_path("sync.lock")?;
+    let start = Instant::now();
+    loop {
+        if let Some(l) = try_lock_at(&path)? {
+            return Ok(l);
+        }
+        if start.elapsed().as_secs() >= secs {
+            bail!("a wend sync or offload is still running; try again in a minute");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
 fn lock_or_bail() -> Result<Lock> {
     try_lock_at(&state_path("sync.lock")?)?.ok_or_else(|| {
         anyhow::anyhow!("another wend sync or offload is running; try again shortly")
@@ -549,6 +998,8 @@ struct Summary {
     bytes_sent: usize,
     redactions: BTreeMap<String, usize>,
     dropped: usize,
+    /// Lines left out because a fork inherited them.
+    blanked: usize,
     /// Sources with work that this device never consented to.
     waiting: BTreeMap<&'static str, usize>,
     warnings: Vec<String>,
@@ -590,6 +1041,12 @@ impl Summary {
                 String::new()
             }
         ));
+        if self.blanked > 0 {
+            out.push(format!(
+                "{} lines inherited from teammates' sessions left out",
+                self.blanked
+            ));
+        }
         if self.gz_skipped > 0 {
             out.push(format!(
                 "{} compressed subagent transcripts (.jsonl.gz) skipped",
@@ -614,7 +1071,7 @@ pub fn sync(dry_run: bool, yes: bool, background: bool) -> Result<()> {
     let _lock = lock_or_bail()?;
     let summary = run(&client, Mode::Interactive { dry_run, yes })?;
     for w in &summary.warnings {
-        eprintln!("warning: {w}");
+        eprintln!("warning: {}", crate::render::safe(w));
     }
     for line in summary.lines(dry_run, start.elapsed().as_secs_f64()) {
         println!("{line}");
@@ -657,7 +1114,7 @@ fn sync_background() -> Result<()> {
     };
     log.push_str(&format!("--- {}\n", unix_secs()));
     for l in lines {
-        log.push_str(&l);
+        log.push_str(&crate::render::safe(&l));
         log.push('\n');
     }
     write_private(&path, log.as_bytes())
@@ -687,6 +1144,7 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
     let known = known_files(&manifest);
     let tombstoned: HashSet<&str> = manifest.tombstones.iter().map(String::as_str).collect();
     let offloaded = offloaded_paths(&state_path("offloaded.jsonl")?)?;
+    let inh = load_inherited(&manifest, dry_run)?;
     let mut consent = load_consent(client);
 
     let mut s = Summary::default();
@@ -754,10 +1212,15 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
             budget += c.size.max(1 << 20);
             chunk.push(c);
         }
-        let prepared: Vec<Result<Prepared>> = chunk.into_par_iter().map(prepare).collect();
+        let prepared: Vec<Result<Prepared>> =
+            chunk.into_par_iter().map(|c| prepare(c, &inh)).collect();
         for p in prepared {
             let p = match p {
                 Ok(p) => p,
+                Err(e) if e.is::<ForeignFork>() => {
+                    s.warnings.push(e.to_string());
+                    continue;
+                }
                 Err(e) => {
                     s.failed += 1;
                     s.warnings.push(format!("skipped a transcript: {e:#}"));
@@ -768,6 +1231,7 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
                 *s.redactions.entry(rule.clone()).or_default() += masks.len();
             }
             s.dropped += p.dropped;
+            s.blanked += p.blanked;
             if dry_run {
                 if !p.hits.is_empty() {
                     println!("{}", p.candidate.key);
@@ -845,9 +1309,31 @@ fn upload_one(client: &Client, known: &Known, p: Prepared, s: &mut Summary) -> R
     Ok(())
 }
 
+/// Fingerprint and partial headers, the same on uploads and stat updates.
+fn meta_headers(
+    mut req: ureq::RequestBuilder<ureq::typestate::WithBody>,
+    p: &Prepared,
+) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+    if let Some(f) = &p.fingerprint {
+        if let Some(root) = &f.root_commit {
+            req = req.header("x-wend-root-commit", root);
+        }
+        if !f.remotes.is_empty() {
+            req = req.header("x-wend-remotes", remotes_header(&f.remotes));
+        }
+    }
+    if p.partial {
+        req = req.header("x-wend-partial", "1");
+    }
+    if p.keep_fingerprint {
+        req = req.header("x-wend-keep-fingerprint", "1");
+    }
+    req
+}
+
 impl Client {
     fn upload(&self, path: &str, p: &Prepared) -> Result<()> {
-        let mut req = self
+        let req = self
             .upload_agent
             .put(self.url("/v1/uploads"))
             .header("Authorization", self.auth())
@@ -857,25 +1343,18 @@ impl Client {
             .header("x-wend-mtime", p.candidate.mtime.to_string())
             .header("x-wend-size", p.candidate.size.to_string())
             .header("x-wend-ruleset", RULESET_VERSION.to_string());
-        if let Some(f) = &p.fingerprint {
-            if let Some(root) = &f.root_commit {
-                req = req.header("x-wend-root-commit", root);
-            }
-            if !f.remotes.is_empty() {
-                req = req.header("x-wend-remotes", percent_encode(&f.remotes.join(",")));
-            }
-        }
-        let resp = req
+        let resp = meta_headers(req, p)
             .send(&p.compressed[..])
             .map_err(|e| self.unreachable(e))?;
         json_or_error::<serde_json::Value>(resp).map(|_| ())
     }
 
     fn patch_stat(&self, path: &str, p: &Prepared) -> Result<()> {
-        let resp = self
+        let req = self
             .agent
             .patch(self.url("/v1/uploads/stat"))
-            .header("Authorization", self.auth())
+            .header("Authorization", self.auth());
+        let resp = meta_headers(req, p)
             .send_json(serde_json::json!({
                 "original_path": path,
                 "mtime": p.candidate.mtime,
@@ -889,6 +1368,16 @@ impl Client {
             json_or_error::<serde_json::Value>(resp).map(|_| ())
         }
     }
+}
+
+/// Each remote percent-encoded, commas included, joined with `,`: the server
+/// splits on `,` before decoding.
+fn remotes_header(remotes: &[String]) -> String {
+    remotes
+        .iter()
+        .map(|r| percent_encode(r).replace(',', "%2C"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Header values must be printable ASCII: encode every other byte, and `%`,
@@ -1018,7 +1507,13 @@ fn session_from_path(path: &Path) -> String {
 /// Decide what may be deleted: only a regular, single-link file untouched for
 /// `days` (at least one), whose manifest entry is parsed (`done`) with the
 /// same stat, and whose freshly scrubbed hash equals the cloud's.
-fn plan_offload(files: Vec<(PathBuf, Kind)>, known: &Known, now_ns: i64, days: u32) -> OffloadPlan {
+fn plan_offload(
+    files: Vec<(PathBuf, Kind)>,
+    known: &Known,
+    inh: &Inherited,
+    now_ns: i64,
+    days: u32,
+) -> OffloadPlan {
     let cutoff = now_ns - i64::from(days.max(1)) * DAY_NS;
     let mut plan = OffloadPlan::default();
     for (path, kind) in files {
@@ -1062,10 +1557,18 @@ fn plan_offload(files: Vec<(PathBuf, Kind)>, known: &Known, now_ns: i64, days: u
             mtime: id.mtime,
             size: id.size as i64,
         };
-        let Ok(p) = prepare_text(candidate, &raw, false) else {
+        // A foreign fork (the guard) or a file with inherited lines is kept:
+        // the cloud copy has blanks where the teammate's turns were.
+        // No fingerprint: the directory recorded now may be another repo or
+        // gone; the server carries the previous row's fingerprint forward.
+        let Ok(mut p) = prepare_text(candidate, &raw, false, inh) else {
             continue;
         };
+        if p.blanked > 0 {
+            continue;
+        }
         if p.hash != entry.received_hash {
+            p.keep_fingerprint = true;
             plan.reupload.push(p);
             continue;
         }
@@ -1126,14 +1629,21 @@ pub fn offload(older_than_days: u32, dry_run: bool, yes: bool) -> Result<()> {
         .map(|d| d.as_nanos() as i64)
         .unwrap_or(0);
     let files = offload_files(&config::projects_dir()?, &config::codex_sessions_dir()?)?;
-    let plan = plan_offload(files, &known, now_ns, older_than_days);
+    let inh = load_inherited(&manifest, dry_run)?;
+    let plan = plan_offload(files, &known, &inh, now_ns, older_than_days);
 
     let mut reuploaded = 0;
     if !dry_run {
         for p in &plan.reupload {
             match client.upload(&p.candidate.key, p) {
                 Ok(()) => reuploaded += 1,
-                Err(e) => eprintln!("warning: {} not re-uploaded: {e:#}", p.candidate.key),
+                Err(e) => eprintln!(
+                    "{}",
+                    crate::render::safe(&format!(
+                        "warning: {} not re-uploaded: {e:#}",
+                        p.candidate.key
+                    ))
+                ),
             }
         }
     }
@@ -1200,6 +1710,7 @@ mod tests {
             mtime: mtime_ns(meta),
             size: meta.len() as i64,
             parse_state: state.into(),
+            fingerprint_missing: false,
         }
     }
 
@@ -1220,6 +1731,7 @@ mod tests {
             },
             &raw,
             false,
+            &Inherited::default(),
         )
         .unwrap()
         .hash
@@ -1288,7 +1800,7 @@ mod tests {
                 .iter()
                 .map(|p| ((*p).clone(), Kind::Claude))
                 .collect();
-        let plan = plan_offload(files, &known, now_ns(), 7);
+        let plan = plan_offload(files, &known, &Inherited::default(), now_ns(), 7);
         let planned: Vec<_> = plan.items.iter().map(|i| i.path.clone()).collect();
         assert_eq!(planned, vec![good]);
         assert_eq!(
@@ -1322,8 +1834,8 @@ mod tests {
             mtime: 0,
             size: 0,
         };
-        let hash = prepare(mk(&plain)).unwrap().hash;
-        assert_eq!(prepare(mk(&zst)).unwrap().hash, hash);
+        let hash = prepare(mk(&plain), &Inherited::default()).unwrap().hash;
+        assert_eq!(prepare(mk(&zst), &Inherited::default()).unwrap().hash, hash);
 
         let e = entry(
             &zst.to_string_lossy(),
@@ -1332,7 +1844,13 @@ mod tests {
             "done",
         );
         let known: Known = [(e.original_path.as_str(), &e)].into_iter().collect();
-        let plan = plan_offload(vec![(zst.clone(), Kind::Codex)], &known, now_ns(), 7);
+        let plan = plan_offload(
+            vec![(zst.clone(), Kind::Codex)],
+            &known,
+            &Inherited::default(),
+            now_ns(),
+            7,
+        );
         assert_eq!(plan.items.len(), 1);
         assert!(plan.reupload.is_empty());
     }
@@ -1358,6 +1876,7 @@ mod tests {
         let plan = plan_offload(
             vec![(link, Kind::Claude), (hard_a, Kind::Claude)],
             &known,
+            &Inherited::default(),
             now_ns(),
             7,
         );
@@ -1394,6 +1913,7 @@ mod tests {
         let plan = plan_offload(
             vec![(a.clone(), Kind::Claude), (b.clone(), Kind::Claude)],
             &known,
+            &Inherited::default(),
             now_ns(),
             7,
         );
@@ -1419,7 +1939,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (a, a_e) = old_transcript(dir.path(), "a.jsonl");
         let known: Known = [(a_e.original_path.as_str(), &a_e)].into_iter().collect();
-        let plan = plan_offload(vec![(a.clone(), Kind::Claude)], &known, now_ns(), 7);
+        let plan = plan_offload(
+            vec![(a.clone(), Kind::Claude)],
+            &known,
+            &Inherited::default(),
+            now_ns(),
+            7,
+        );
         let mut fresh_e = a_e.clone();
         fresh_e.received_hash = "f".repeat(64);
         let fresh: Known = [(fresh_e.original_path.as_str(), &fresh_e)]
@@ -1438,6 +1964,7 @@ mod tests {
             mtime: 1,
             size: 10,
             parse_state: "done".into(),
+            fingerprint_missing: false,
         };
         let known: Known = [("/p/s.jsonl", &known_e)].into_iter().collect();
         let offloaded: HashSet<String> = ["/p/s.jsonl".to_string()].into_iter().collect();
@@ -1578,6 +2105,67 @@ mod tests {
         let f = compute_fingerprint(dir.path()).unwrap();
         assert_eq!(f.root_commit.as_deref().map(str::len), Some(40));
         assert_eq!(f.remotes, vec!["https://example.com/a/b.git"]);
+        // `origin` first, then the others sorted.
+        g(&["remote", "add", "aaa", "git@example.com:z/fork.git"]);
+        let f = compute_fingerprint(dir.path()).unwrap();
+        assert_eq!(
+            f.remotes,
+            vec!["https://example.com/a/b.git", "git@example.com:z/fork.git"]
+        );
+        assert_eq!(
+            wend_core::remote::normalize_set(&f.remotes),
+            vec!["example.com/a/b", "example.com/z/fork"]
+        );
+    }
+
+    #[test]
+    fn remotes_keep_spaces_and_relative_paths_resolve_per_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = |parent: &str| {
+            let repo = dir.path().join(parent).join("repo");
+            std::fs::create_dir_all(dir.path().join(parent).join("origin")).unwrap();
+            std::fs::create_dir_all(&repo).unwrap();
+            let g = |args: &[&str]| {
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&repo)
+                    .args(args)
+                    .env("GIT_AUTHOR_NAME", "t")
+                    .env("GIT_AUTHOR_EMAIL", "t@t")
+                    .env("GIT_COMMITTER_NAME", "t")
+                    .env("GIT_COMMITTER_EMAIL", "t@t")
+                    .output()
+                    .unwrap()
+            };
+            g(&["init", "-q"]);
+            g(&["remote", "add", "mirror", "/srv/Git Mirrors/public.git"]);
+            g(&["remote", "add", "origin", "../origin"]);
+            repo
+        };
+        let (a, b) = (checkout("a"), checkout("b"));
+        let fa = compute_fingerprint(&a).unwrap();
+        let fb = compute_fingerprint(&b).unwrap();
+        let origin_a = std::fs::canonicalize(dir.path().join("a/origin")).unwrap();
+        assert_eq!(
+            fa.remotes,
+            vec![
+                origin_a.to_string_lossy().into_owned(),
+                "/srv/Git Mirrors/public.git".to_string()
+            ],
+            "origin first, resolved; the path with a space whole"
+        );
+        assert_ne!(
+            wend_core::remote::normalize_set(&fa.remotes),
+            wend_core::remote::normalize_set(&fb.remotes)
+        );
+        // From a subdirectory the same: relative to the repository root.
+        std::fs::create_dir(a.join("sub")).unwrap();
+        assert_eq!(
+            compute_fingerprint(&a.join("sub")).unwrap().remotes,
+            fa.remotes
+        );
+        assert_eq!(resolve_local(&a, "git@h:o/r"), "git@h:o/r");
+        assert_eq!(resolve_local(&a, "https://h/o"), "https://h/o");
     }
 
     #[test]
@@ -1599,6 +2187,7 @@ mod tests {
             },
             raw,
             false,
+            &Inherited::default(),
         )
         .unwrap();
         assert_eq!(p.dropped, 1);
@@ -1610,14 +2199,17 @@ mod tests {
         let secret = "ghp_aB3dE5fG7hJ9kL2mN4pQ6rS8tU0vW1xY2zA4";
         let path = dir.path().join("s.jsonl");
         std::fs::write(&path, claude_line(&format!("token {secret}"))).unwrap();
-        let p = prepare(Candidate {
-            key: "k".into(),
-            path: Some(path),
-            bytes: None,
-            kind: Kind::Claude,
-            mtime: 0,
-            size: 0,
-        })
+        let p = prepare(
+            Candidate {
+                key: "k".into(),
+                path: Some(path),
+                bytes: None,
+                kind: Kind::Claude,
+                mtime: 0,
+                size: 0,
+            },
+            &Inherited::default(),
+        )
         .unwrap();
         assert!(!p.hits.is_empty());
         for masks in p.hits.values() {
@@ -1627,6 +2219,469 @@ mod tests {
         }
         let body = zstd::decode_all(&p.compressed[..]).unwrap();
         assert!(!String::from_utf8(body).unwrap().contains(secret));
+    }
+
+    use crate::team::rewrite;
+    use crate::team::tests::{claude_origin, codex_origin, FORK};
+
+    fn cand(key: &str, kind: Kind) -> Candidate {
+        Candidate {
+            key: key.into(),
+            path: None,
+            bytes: None,
+            kind,
+            mtime: 0,
+            size: 0,
+        }
+    }
+
+    /// The ledger a fork of `origin` leaves on the machine that made it.
+    fn forked(origin: &str, source: &str) -> (String, Inherited) {
+        let fork = rewrite(origin, source, FORK, "/home/bob/repo");
+        let inh = Inherited {
+            hashes: fork.hashes.into_iter().collect(),
+            loose: fork.loose.into_iter().collect(),
+            sessions: [FORK.to_string()].into_iter().collect(),
+            forks: [FORK.to_string()].into_iter().collect(),
+            ..Default::default()
+        };
+        (String::from_utf8(fork.bytes).unwrap(), inh)
+    }
+
+    fn uploaded(p: &Prepared) -> String {
+        String::from_utf8(zstd::decode_all(&p.compressed[..]).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_fork_uploads_only_the_forkers_turns() {
+        let (text, inh) = forked(&claude_origin(), "claude");
+        let own = r#"{"type":"user","uuid":"b1","sessionId":"x","message":{"role":"user","content":"bob asks"}}"#;
+        let text = format!("{text}{own}\n");
+        let key = format!("/p/-home-bob-repo/{FORK}.jsonl");
+        let p = prepare_text(cand(&key, Kind::Claude), &text, false, &inh).unwrap();
+        let body = uploaded(&p);
+        assert_eq!(p.blanked, 3, "title, user, assistant");
+        assert!(p.partial, "identity lines were blanked");
+        assert!(
+            !body.contains("redis")
+                && !body.contains("ordering")
+                && !body.contains("pick the queue")
+        );
+        assert!(body.contains("bob asks"));
+        assert_eq!(
+            body.lines().count(),
+            text.lines().count(),
+            "line numbers stay"
+        );
+
+        // A copy under another id (`claude --resume --fork-session`).
+        let copy = text.replace(FORK, "99999999-9999-4999-8999-999999999999");
+        let p = prepare_text(cand("/p/copy.jsonl", Kind::Claude), &copy, false, &inh).unwrap();
+        assert_eq!(p.blanked, 3);
+        assert!(!uploaded(&p).contains("redis"));
+    }
+
+    #[test]
+    fn a_uuid_less_title_is_blanked_without_marking_the_file_partial() {
+        let (text, inh) = forked(&claude_origin(), "claude");
+        let title = text.lines().find(|l| l.contains("ai-title")).unwrap();
+        let other = format!(
+            "{title}\n{}",
+            r#"{"type":"user","uuid":"b9","message":{"role":"user","content":"mine"}}"#
+        );
+        let p = prepare_text(cand("/p/other.jsonl", Kind::Claude), &other, false, &inh).unwrap();
+        assert_eq!(p.blanked, 1);
+        assert!(!p.partial);
+        assert!(!uploaded(&p).contains("pick the queue"));
+    }
+
+    #[test]
+    fn the_fresh_codex_session_meta_survives_sync() {
+        let (text, inh) = forked(&codex_origin(), "codex");
+        let p = prepare_text(cand("/c/rollout.jsonl", Kind::Codex), &text, false, &inh).unwrap();
+        assert_eq!(p.blanked, 3);
+        assert!(p.partial);
+        let body = uploaded(&p);
+        assert!(!body.contains("redis"));
+        let parsed =
+            wend_core::parser::codex::parse_codex_reader(std::io::Cursor::new(body.as_bytes()));
+        assert_eq!(parsed.session_id.as_deref(), Some(FORK));
+        assert_eq!(parsed.cwd.as_deref(), Some("/home/bob/repo"));
+    }
+
+    #[test]
+    fn an_empty_ledger_changes_nothing() {
+        let raw = claude_origin();
+        let p = prepare_text(cand("k", Kind::Claude), &raw, false, &Inherited::default()).unwrap();
+        assert_eq!((p.blanked, p.partial), (0, false));
+    }
+
+    /// 7e: with the ledger gone (a `~/.claude` copied to another machine),
+    /// neither sync nor offload uploads the fork's file.
+    #[test]
+    fn the_fork_guard_holds_for_sync_and_offload() {
+        let dir = tempfile::tempdir().unwrap();
+        let (text, _) = forked(&claude_origin(), "claude");
+        let guard_only = Inherited {
+            forks: [FORK.to_string()].into_iter().collect(),
+            ..Default::default()
+        };
+        let path = dir.path().join(format!("{FORK}.jsonl"));
+        let key = path.to_string_lossy().into_owned();
+        let err = prepare_text(cand(&key, Kind::Claude), &text, false, &guard_only).err();
+        assert!(err.is_some_and(|e| e.is::<ForeignFork>()));
+        // A Codex fork is recognised by its session_meta, as the index does.
+        let (codex, _) = forked(&codex_origin(), "codex");
+        let err = prepare_text(
+            cand("/c/rollout-x.jsonl", Kind::Codex),
+            &codex,
+            false,
+            &guard_only,
+        );
+        assert!(err.err().is_some_and(|e| e.is::<ForeignFork>()));
+
+        // Offload: stats match, hash differs, so without the guard it would
+        // be queued for re-upload.
+        std::fs::write(&path, &text).unwrap();
+        let t = std::fs::FileTimes::new()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(40 * 86_400));
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(t)
+            .unwrap();
+        let e = entry(
+            &key,
+            &"0".repeat(64),
+            &std::fs::metadata(&path).unwrap(),
+            "done",
+        );
+        let known: Known = [(e.original_path.as_str(), &e)].into_iter().collect();
+        let files = || vec![(path.clone(), Kind::Claude)];
+        let without = plan_offload(files(), &known, &Inherited::default(), now_ns(), 7);
+        assert_eq!(without.reupload.len(), 1, "the case the guard must stop");
+        let with = plan_offload(files(), &known, &guard_only, now_ns(), 7);
+        assert!(with.items.is_empty() && with.reupload.is_empty());
+
+        // On the machine that made it the file is partial: kept, not offloaded.
+        let (_, inh) = forked(&claude_origin(), "claude");
+        let own = plan_offload(files(), &known, &inh, now_ns(), 7);
+        assert!(own.items.is_empty() && own.reupload.is_empty());
+    }
+
+    #[test]
+    fn the_ledger_round_trips_and_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wend").join("inherited.jsonl");
+        assert!(Inherited::load(&path, &[]).unwrap().hashes.is_empty());
+        record_inherited_at(&path, FORK, vec!["h1".into(), "h2".into()], vec![]).unwrap();
+        record_inherited_at(&path, "other", vec!["h3".into()], vec!["l3".into()]).unwrap();
+        let inh = Inherited::load(&path, &[FORK.to_string()]).unwrap();
+        assert_eq!(inh.hashes.len(), 3);
+        assert!(inh.loose.contains("l3"));
+        assert!(inh.sessions.contains(FORK) && inh.forks.contains(FORK));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        std::fs::write(&path, "not json\n").unwrap();
+        assert!(Inherited::load(&path, &[]).is_err());
+    }
+
+    #[test]
+    fn a_torn_last_ledger_line_is_ignored_and_repaired() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inherited.jsonl");
+        record_inherited_at(&path, FORK, vec!["h1".into()], vec![]).unwrap();
+        // A crash mid-append: the fork behind it was never published.
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        f.write_all(br#"{"session":"torn","hashes":["h"#).unwrap();
+        let inh = Inherited::load(&path, &[]).unwrap();
+        assert!(inh.sessions.contains(FORK) && !inh.sessions.contains("torn"));
+        // The next fork appends after the last complete line.
+        record_inherited_at(&path, "next", vec!["h2".into()], vec![]).unwrap();
+        let inh = Inherited::load(&path, &[]).unwrap();
+        assert!(inh.sessions.contains("next") && inh.hashes.contains("h2"));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("torn"));
+    }
+
+    /// A Codex rollout as Codex writes a fork of `parent`: its own
+    /// session_meta naming `forked_from_id`, then the parent's lines with a
+    /// new top-level timestamp each.
+    fn codex_copy(parent_text: &str, parent: &str, id: &str) -> String {
+        let mut out = format!(
+            r#"{{"timestamp":"2026-12-01T09:00:00.000Z","type":"session_meta","payload":{{"id":"{id}","session_id":"{id}","forked_from_id":"{parent}","timestamp":"2026-12-01T09:00:00.000Z","cwd":"/home/bob/repo"}}}}"#
+        );
+        out.push('\n');
+        for (i, l) in parent_text.lines().enumerate() {
+            let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
+            if v["type"] == "session_meta" {
+                continue;
+            }
+            v["timestamp"] = format!("2026-12-01T09:00:{i:02}.000Z").into();
+            out.push_str(&v.to_string());
+            out.push('\n');
+        }
+        out.push_str(r#"{"timestamp":"2026-12-01T09:01:00.000Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"b1","content":[{"type":"text","text":"bob asks"}]}}}"#);
+        out.push('\n');
+        out
+    }
+
+    #[test]
+    fn codex_copies_of_a_fork_are_blanked_despite_new_timestamps() {
+        let (fork, inh) = forked(&codex_origin(), "codex");
+        let g = "22222222-2222-4222-8222-222222222222";
+        let copy = codex_copy(&fork, FORK, g);
+        let p = prepare_text(cand("/c/g.jsonl", Kind::Codex), &copy, false, &inh).unwrap();
+        assert_eq!(p.blanked, 3, "every inherited turn");
+        let body = uploaded(&p);
+        assert!(!body.contains("redis") && body.contains("bob asks"));
+
+        // A copy of the copy: the chain is followed through local rollouts.
+        let dir = tempfile::tempdir().unwrap();
+        let day = dir.path().join("2026/12/01");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-12-01T09-00-00-{g}.jsonl")),
+            &copy,
+        )
+        .unwrap();
+        let h = "33333333-3333-4333-8333-333333333333";
+        let copy2 = codex_copy(&copy, g, h);
+        // The same run already saw `g` derive from the fork.
+        let p = prepare_text(cand("/c/h.jsonl", Kind::Codex), &copy2, false, &inh).unwrap();
+        assert_eq!(p.blanked, 3, "found earlier in this run");
+        let (_, fresh) = forked(&codex_origin(), "codex");
+        let p = prepare_text(cand("/c/h.jsonl", Kind::Codex), &copy2, false, &fresh).unwrap();
+        assert_eq!(
+            p.blanked, 0,
+            "no local parent, nothing recorded: chain unknown"
+        );
+        let (_, mut inh) = forked(&codex_origin(), "codex");
+        inh.codex_root = Some(dir.path().to_path_buf());
+        let p = prepare_text(cand("/c/h.jsonl", Kind::Codex), &copy2, false, &inh).unwrap();
+        assert_eq!(p.blanked, 3);
+
+        // The intermediate is recorded as derived: once its file is gone, a
+        // grandchild still matches through the ledger.
+        let ledger = dir.path().join("inherited.jsonl");
+        let fork_entry = rewrite(&codex_origin(), "codex", FORK, "/home/bob/repo");
+        record_inherited_at(&ledger, FORK, fork_entry.hashes, fork_entry.loose).unwrap();
+        let mut inh = Inherited::load(&ledger, &[]).unwrap();
+        inh.codex_root = Some(dir.path().to_path_buf());
+        let gkey = day.join(format!("rollout-2026-12-01T09-00-00-{g}.jsonl"));
+        let p = prepare_text(
+            cand(&gkey.to_string_lossy(), Kind::Codex),
+            &copy,
+            false,
+            &inh,
+        )
+        .unwrap();
+        assert_eq!(p.blanked, 3);
+        std::fs::remove_file(&gkey).unwrap();
+        let mut inh = Inherited::load(&ledger, &[]).unwrap();
+        inh.codex_root = Some(dir.path().to_path_buf());
+        let p = prepare_text(cand("/c/h.jsonl", Kind::Codex), &copy2, false, &inh).unwrap();
+        assert_eq!(p.blanked, 3, "the intermediate's file is gone");
+        assert!(!inh.sessions.contains(g), "a derived id is not a fork");
+
+        // Not derived from a fork: timestamps still count.
+        let unrelated = codex_copy(&fork, "44444444-4444-4444-8444-444444444444", h);
+        let p = prepare_text(cand("/c/u.jsonl", Kind::Codex), &unrelated, false, &inh).unwrap();
+        assert_eq!(p.blanked, 0);
+    }
+
+    #[test]
+    fn offload_keeps_files_with_any_blanked_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let (text, inh) = forked(&claude_origin(), "claude");
+        let title = text.lines().find(|l| l.contains("ai-title")).unwrap();
+        let path = dir.path().join("own.jsonl");
+        std::fs::write(&path, format!("{title}\n{}", claude_line("mine"))).unwrap();
+        let t = std::fs::FileTimes::new()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(40 * 86_400));
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(t)
+            .unwrap();
+        let key = path.to_string_lossy().into_owned();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let p = prepare_text(cand(&key, Kind::Claude), &raw, false, &inh).unwrap();
+        assert_eq!((p.blanked, p.partial), (1, false));
+        let e = entry(&key, &p.hash, &std::fs::metadata(&path).unwrap(), "done");
+        let known: Known = [(e.original_path.as_str(), &e)].into_iter().collect();
+        let plan = plan_offload(
+            vec![(path.clone(), Kind::Claude)],
+            &known,
+            &inh,
+            now_ns(),
+            7,
+        );
+        assert!(plan.items.is_empty(), "the blanked title exists only here");
+    }
+
+    #[test]
+    fn offload_reuploads_send_no_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let g = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap()
+        };
+        g(&["init", "-q"]);
+        g(&["commit", "-q", "--allow-empty", "-m", "root"]);
+        let path = dir.path().join("s.jsonl");
+        let line = serde_json::json!({"type":"user","cwd": repo.to_string_lossy(),"message":{"role":"user","content":"x"}});
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        let t = std::fs::FileTimes::new()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(40 * 86_400));
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(t)
+            .unwrap();
+        let key = path.to_string_lossy().into_owned();
+        let e = entry(
+            &key,
+            &"0".repeat(64),
+            &std::fs::metadata(&path).unwrap(),
+            "done",
+        );
+        let known: Known = [(e.original_path.as_str(), &e)].into_iter().collect();
+        let plan = plan_offload(
+            vec![(path, Kind::Claude)],
+            &known,
+            &Inherited::default(),
+            now_ns(),
+            7,
+        );
+        assert_eq!(plan.reupload.len(), 1);
+        // Even with a repository at the recorded cwd: no fingerprint headers,
+        // and the server is told to keep the previous one.
+        let headers = |p: &Prepared| {
+            meta_headers(ureq::Agent::new_with_defaults().put("http://localhost/"), p)
+                .headers_ref()
+                .unwrap()
+                .clone()
+        };
+        let h = headers(&plan.reupload[0]);
+        assert_eq!(h.get("x-wend-keep-fingerprint").unwrap(), "1");
+        for absent in ["x-wend-root-commit", "x-wend-remotes", "x-wend-partial"] {
+            assert!(h.get(absent).is_none(), "{absent}");
+        }
+        // An ordinary sync of the same file sends its fingerprint, never the
+        // keep header.
+        let raw = std::fs::read_to_string(&plan.reupload[0].candidate.key).unwrap();
+        let synced = prepare_text(
+            cand(&plan.reupload[0].candidate.key, Kind::Claude),
+            &raw,
+            true,
+            &Inherited::default(),
+        )
+        .unwrap();
+        let h = headers(&synced);
+        assert!(h.get("x-wend-keep-fingerprint").is_none());
+        assert!(h.get("x-wend-root-commit").is_some());
+    }
+
+    /// The fork, an intermediate Codex copy `g` of it (as a rollout file
+    /// under the returned root) and a copy `h` of that, with the ledger.
+    fn codex_chain(dir: &Path) -> (PathBuf, PathBuf, String) {
+        let (fork, _) = forked(&codex_origin(), "codex");
+        let g = "22222222-2222-4222-8222-222222222222";
+        let h = "33333333-3333-4333-8333-333333333333";
+        let copy = codex_copy(&fork, FORK, g);
+        let day = dir.join("2026/12/01");
+        std::fs::create_dir_all(&day).unwrap();
+        let gpath = day.join(format!("rollout-2026-12-01T09-00-00-{g}.jsonl"));
+        std::fs::write(&gpath, &copy).unwrap();
+        let ledger = dir.join("inherited.jsonl");
+        let f = rewrite(&codex_origin(), "codex", FORK, "/home/bob/repo");
+        record_inherited_at(&ledger, FORK, f.hashes, f.loose).unwrap();
+        (ledger, gpath, codex_copy(&copy, g, h))
+    }
+
+    #[test]
+    fn every_id_on_a_codex_chain_is_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ledger, gpath, grandchild) = codex_chain(dir.path());
+        let root = Some(dir.path().to_path_buf());
+        let inh = open_inherited(&ledger, &[], root.clone(), false).unwrap();
+        let p = prepare_text(cand("/c/h.jsonl", Kind::Codex), &grandchild, false, &inh).unwrap();
+        assert_eq!(p.blanked, 3);
+        // The intermediate goes, the grandchild changes, sync runs again.
+        std::fs::remove_file(&gpath).unwrap();
+        let changed = format!(
+            "{grandchild}{}\n",
+            r#"{"timestamp":"2026-12-02T00:00:00.000Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"b2","content":[{"type":"text","text":"later"}]}}}"#
+        );
+        let inh = open_inherited(&ledger, &[], root, false).unwrap();
+        let p = prepare_text(cand("/c/h.jsonl", Kind::Codex), &changed, false, &inh).unwrap();
+        assert_eq!(p.blanked, 3, "still blanked through the recorded chain");
+        assert!(uploaded(&p).contains("later"));
+    }
+
+    #[test]
+    fn dry_runs_never_write_the_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ledger, _, grandchild) = codex_chain(dir.path());
+        let before = std::fs::read(&ledger).unwrap();
+        let root = Some(dir.path().to_path_buf());
+        let inh = open_inherited(&ledger, &[], root.clone(), true).unwrap();
+        let p = prepare_text(cand("/c/h.jsonl", Kind::Codex), &grandchild, false, &inh).unwrap();
+        assert_eq!(p.blanked, 3, "found in memory");
+        assert_eq!(std::fs::read(&ledger).unwrap(), before);
+        let again = open_inherited(&ledger, &[], root, false).unwrap();
+        assert!(again.derived_ids.is_empty());
+    }
+
+    #[test]
+    fn remotes_header_encodes_commas_inside_a_remote() {
+        let h = remotes_header(&["https://h/a,b".into(), "git@h:c/d%".into()]);
+        assert_eq!(h, "https://h/a%2Cb,git@h:c/d%25");
+        assert_eq!(h.split(',').count(), 2);
+    }
+
+    #[test]
+    fn unchanged_files_without_a_fingerprint_are_prepared_once() {
+        let mk = |missing| ManifestFile {
+            original_path: "/p/s.jsonl".into(),
+            received_hash: "h".into(),
+            mtime: 1,
+            size: 10,
+            parse_state: "done".into(),
+            fingerprint_missing: missing,
+        };
+        for (missing, work) in [(false, 0), (true, 1)] {
+            let e = mk(missing);
+            let known: Known = [("/p/s.jsonl", &e)].into_iter().collect();
+            let c = Candidate {
+                mtime: 1,
+                size: 10,
+                ..cand("/p/s.jsonl", Kind::Claude)
+            };
+            let mut s = Summary::default();
+            let out = classify(vec![c], &known, &HashSet::new(), &HashSet::new(), &mut s);
+            assert_eq!(out.len(), work);
+        }
     }
 
     #[test]

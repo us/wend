@@ -421,6 +421,9 @@ pub fn hybrid_search(store: &Store, query: &str, limit: usize) -> Result<Vec<Sea
                 snippet: snippet_of(&c.text),
                 rank: 0.0,
                 last_ts: None,
+                tier: "semantic".into(),
+                score: 0.0,
+                file_path: String::new(),
             })
             .collect();
     }

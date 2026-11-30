@@ -688,3 +688,37 @@ fn parent_sessions_rank_above_their_subagents_at_equal_relevance() {
     let hits = search(&store, "kafka", 10, &SearchFilters::default(), now).unwrap();
     assert_eq!(hits[0].session_id, "zz-parent");
 }
+
+#[test]
+fn paths_filter_narrows_results_and_empty_matches_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts = "2026-11-30T11:00:00.000Z";
+    write_session(dir.path(), "aaaa1111", ts, "zebra crossing decision");
+    write_session(dir.path(), "bbbb2222", ts, "zebra crossing decision");
+    let mut store = Store::open_in_memory().unwrap();
+    index_all(&mut store, dir.path(), false).unwrap();
+    let all = search(&store, "zebra", 10, &SearchFilters::default(), now_ms()).unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|h| h.tier == "body" && h.score < 0.0));
+    let a_path = dir
+        .path()
+        .join("-p")
+        .join("aaaa1111.jsonl")
+        .to_string_lossy()
+        .into_owned();
+    let only_a = SearchFilters {
+        paths: Some(vec![a_path.clone()]),
+        ..Default::default()
+    };
+    let hits = search(&store, "zebra", 10, &only_a, now_ms()).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].session_id, "aaaa1111");
+    assert_eq!(hits[0].file_path, a_path, "hits name their exact file");
+    let none = SearchFilters {
+        paths: Some(Vec::new()),
+        ..Default::default()
+    };
+    assert!(search(&store, "zebra", 10, &none, now_ms())
+        .unwrap()
+        .is_empty());
+}

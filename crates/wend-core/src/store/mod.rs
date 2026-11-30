@@ -26,6 +26,18 @@ pub struct SearchHit {
     /// The session's last message time (ms since epoch), for recency.
     #[serde(default)]
     pub last_ts: Option<i64>,
+    /// `title` or `body`: which tier of [`crate::search::search`] found it.
+    #[serde(default)]
+    pub tier: String,
+    /// The value `search` ranked by (lower is better): bm25 for titles,
+    /// bm25 x recency x source weight for bodies. Lets hits from different
+    /// indexes be merged.
+    #[serde(default)]
+    pub score: f64,
+    /// The session's transcript path, so a server can re-check exactly the
+    /// file it authorized.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file_path: String,
 }
 
 /// Narrow a search. Every field is optional; `Default` matches everything.
@@ -39,6 +51,9 @@ pub struct SearchFilters {
     pub project: Option<String>,
     /// Sessions whose last message is at or after this time (ms since epoch).
     pub since_ms: Option<i64>,
+    /// Only sessions whose file path is in this list; `Some(empty)` matches
+    /// nothing.
+    pub paths: Option<Vec<String>>,
 }
 
 impl SearchFilters {
@@ -62,6 +77,16 @@ impl SearchFilters {
         if let Some(since) = self.since_ms {
             sql.push_str(&format!(" AND s.last_ts >= ?{n}"));
             params.push(Box::new(since));
+            n += 1;
+        }
+        if let Some(paths) = &self.paths {
+            // One JSON parameter, any length.
+            sql.push_str(&format!(
+                " AND s.file_path IN (SELECT value FROM json_each(?{n}))"
+            ));
+            params.push(Box::new(
+                serde_json::to_string(paths).unwrap_or_else(|_| "[]".into()),
+            ));
         }
         sql
     }
@@ -541,7 +566,7 @@ impl Store {
                     0 AS line_no,
                     snippet(sessions_fts, 0, '[', ']', '…', 12),
                     bm25(sessions_fts) AS rank,
-                    s.last_ts
+                    s.last_ts, COALESCE(s.file_path,'')
              FROM sessions_fts
              JOIN sessions s ON s.id = sessions_fts.rowid
              WHERE sessions_fts MATCH ?1{filter_sql}
@@ -1075,7 +1100,7 @@ impl Store {
                     m.line_no,
                     snippet(messages_fts, 0, '[', ']', '…', 12),
                     bm25(messages_fts) AS rank,
-                    s.last_ts
+                    s.last_ts, COALESCE(s.file_path,'')
              FROM messages_fts
              JOIN messages m ON m.id = messages_fts.rowid
              JOIN sessions s ON s.id = m.session_fk
@@ -1106,6 +1131,9 @@ fn hit_from_row(r: &rusqlite::Row) -> rusqlite::Result<SearchHit> {
         snippet: r.get(5)?,
         rank: r.get(6)?,
         last_ts: r.get(7)?,
+        tier: String::new(),
+        score: 0.0,
+        file_path: r.get(8)?,
     })
 }
 
