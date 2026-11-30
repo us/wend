@@ -125,6 +125,29 @@ struct Group {
     last_ts: Option<i64>,
 }
 
+/// A team as (id, name).
+pub(crate) type TeamRef = (String, String);
+
+/// The teams `wend why` asks (the named one, else every accepted team), and
+/// the caller's email.
+pub(crate) fn why_teams(
+    client: &Client,
+    team: Option<&str>,
+) -> Result<(Vec<TeamRef>, Option<String>)> {
+    let all = teams(client)?;
+    let chosen: Vec<&Team> = match team {
+        Some(_) => vec![all.pick(team)?],
+        None => all.teams.iter().collect(),
+    };
+    Ok((
+        chosen
+            .into_iter()
+            .map(|t| (t.id.clone(), t.name.clone()))
+            .collect(),
+        all.me.clone(),
+    ))
+}
+
 fn teams(client: &Client) -> Result<Teams> {
     client.get_json("/v1/teams", &[])
 }
@@ -183,7 +206,7 @@ fn accept_hint(p: &PendingForMe) -> String {
 
 /// One URL path segment: everything but letters, digits, `-_~@`
 /// percent-encoded (dots too, so no segment reads as `..`).
-fn seg(s: &str) -> String {
+pub(crate) fn seg(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_~@".contains(&b) {

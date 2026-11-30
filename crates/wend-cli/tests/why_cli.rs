@@ -1,0 +1,280 @@
+//! `wend why` end to end through the real binary: a scratch repository, a
+//! scratch Claude Code transcript that wrote the file, a scratch index.
+
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+const SESSION: &str = "5b0c2f7e-1111-4222-8333-444455556666";
+
+fn wend(home: &Path, cwd: &Path, args: &[&str], cloud: bool) -> Output {
+    // Logged in, but the server refuses connections.
+    wend_at(home, cwd, args, cloud.then_some("http://127.0.0.1:9"))
+}
+
+fn wend_at(home: &Path, cwd: &Path, args: &[&str], server: Option<&str>) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_wend"));
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("WEND_CREDENTIALS", home.join("wend/credentials.json"))
+        .env("WEND_PROJECTS", home.join("projects"))
+        .env("WEND_CODEX_SESSIONS", home.join("codex"))
+        .env("WEND_DB", home.join("index.db"))
+        .env("WEND_OPENCODE_DB", home.join("none.db"))
+        .env_remove("WEND_TOKEN")
+        .env_remove("WEND_SERVER");
+    if let Some(server) = server {
+        cmd.env("WEND_TOKEN", "t").env("WEND_SERVER", server);
+    }
+    cmd.output().unwrap()
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "Ada")
+        .env("GIT_AUTHOR_EMAIL", "ada@x.io")
+        .env("GIT_COMMITTER_NAME", "Ada")
+        .env("GIT_COMMITTER_EMAIL", "ada@x.io")
+        .env("GIT_AUTHOR_DATE", "2026-11-01T10:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2026-11-01T10:00:00Z")
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+/// A repository whose `retry.rs` a Claude Code session wrote, indexed.
+fn setup() -> (tempfile::TempDir, std::path::PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let repo = std::fs::canonicalize(tmp.path()).unwrap().join("repo");
+    std::fs::create_dir_all(home.join("projects/-x")).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    // The session ran in the parent folder, which is not a git repository
+    // (common in practice): the edit still qualifies, being under the root.
+    transcript(&home, SESSION, &repo.join("retry.rs"), CONTENT);
+    // Another repository with a file of the same relative path and lines,
+    // written by another session: a candidate, never "written in".
+    let other = repo.parent().unwrap().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q"]);
+    transcript(&home, OTHER, &other.join("retry.rs"), CONTENT);
+    // A session that wrote only the target's text, in this very file, with
+    // none of its neighbours: one common line confirms nothing.
+    transcript(
+        &home,
+        LONE,
+        &repo.join("retry.rs"),
+        "fn retry_budget() -> u32 { 7 }\n",
+    );
+    std::fs::write(repo.join("retry.rs"), CONTENT).unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "retry"]);
+    let out = wend(&home, &repo, &["index"], false);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (tmp, repo)
+}
+
+const OTHER: &str = "6c1d3a8f-2222-4333-8444-555566667777";
+const LONE: &str = "7d2e4b9a-3333-4444-8555-666677778888";
+const CONTENT: &str = "fn retry_budget() -> u32 { 7 }\nfn backoff_ms() -> u64 { 250 }\n";
+
+/// A Claude Code session, run in `file`'s grandparent folder, that wrote
+/// `file`.
+fn transcript(home: &Path, session: &str, file: &Path, content: &str) {
+    let cwd = file
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let lines = [
+        serde_json::json!({"type":"user","uuid":"u1","sessionId":session,"cwd":cwd,
+            "timestamp":"2026-11-01T09:00:00.000Z",
+            "message":{"role":"user","content":"add a retry budget of seven, the API rate limits us"}}),
+        serde_json::json!({"type":"assistant","uuid":"a1","sessionId":session,"cwd":cwd,
+            "timestamp":"2026-11-01T09:00:05.000Z",
+            "message":{"role":"assistant","content":[
+                {"type":"text","text":"Seven retries keeps us under the limit."},
+                {"type":"tool_use","id":"t1","name":"Write",
+                 "input":{"file_path":file.to_string_lossy(),"content":content}}]}}),
+        serde_json::json!({"type":"user","uuid":"u2","sessionId":session,"cwd":cwd,
+            "timestamp":"2026-11-01T09:00:06.000Z",
+            "message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"t1","content":"File created"}]}}),
+    ];
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(home.join(format!("projects/-x/{session}.jsonl")), text).unwrap();
+}
+
+#[test]
+fn a_failing_cloud_is_a_warning_and_local_hits_still_print() {
+    let (tmp, repo) = setup();
+    let home = tmp.path().join("home");
+    let out = wend(&home, &repo, &["why", "retry.rs:1"], true);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stdout.starts_with(&format!("written in session {SESSION}")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("asked: add a retry budget of seven"),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains("warning: wend cloud not searched"),
+        "{stderr}"
+    );
+
+    let out = wend(&home, &repo, &["why", "retry.rs:1", "--json"], true);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["hits"][0]["session_id"], SESSION);
+    assert_eq!(v["hits"][0]["confirmed"], true);
+    assert!(v["warnings"].as_array().is_some_and(|w| !w.is_empty()));
+}
+
+#[test]
+fn team_without_login_says_what_to_do() {
+    let (tmp, repo) = setup();
+    let out = wend(
+        &tmp.path().join("home"),
+        &repo,
+        &["why", "retry.rs:1", "--team", "core"],
+        false,
+    );
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr)
+        .contains("--team needs wend cloud; run wend login first"));
+}
+
+#[test]
+fn the_same_path_in_another_repository_is_only_a_candidate() {
+    let (tmp, repo) = setup();
+    let out = wend(
+        &tmp.path().join("home"),
+        &repo,
+        &["why", "retry.rs:1", "--json"],
+        false,
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let hits = v["hits"].as_array().unwrap();
+    let get = |id: &str| hits.iter().find(|h| h["session_id"] == id).unwrap();
+    assert_eq!(get(SESSION)["confirmed"], true, "{v}");
+    assert_eq!(get(OTHER)["target"], true, "{v}");
+    assert_eq!(get(OTHER)["confirmed"], false, "{v}");
+    assert_eq!(get(LONE)["target"], true, "{v}");
+    assert_eq!(get(LONE)["confirmed"], false, "a lone common line: {v}");
+    assert_eq!(hits[0]["session_id"], SESSION);
+}
+
+/// A server that records each request body and answers `/v1/why` with one
+/// hit of [`SESSION`] as the server qualified it, `/v1/teams` with none.
+fn recording_server() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = bodies.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let (mut request, mut len, mut line) = (String::new(), 0usize, String::new());
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                if request.is_empty() {
+                    request = line.clone();
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+                if line == "\r\n" {
+                    break;
+                }
+                line.clear();
+            }
+            let mut body = vec![0; len];
+            let _ = reader.read_exact(&mut body);
+            let reply = if request.starts_with("POST /v1/why") {
+                seen.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&body).into_owned());
+                serde_json::json!({"hits":[{"session_id":SESSION,"source":"claude","title":"",
+                    "project":"repo","last_ts":1,"target":true,"qualified":true,
+                    "before_commit":true,"distance_ms":1,"matched":2,"line_no":2,"ts":1,
+                    "file":"retry.rs","ask":"from the cloud","ask_line":1,"context":null,
+                    "before":""}]})
+                .to_string()
+            } else {
+                r#"{"teams":[],"pending_for_me":[]}"#.to_string()
+            };
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+        }
+    });
+    (url, bodies)
+}
+
+#[test]
+fn the_cloud_gets_the_root_hash_and_fingerprint_and_its_hit_is_confirmed() {
+    let (tmp, repo) = setup();
+    git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.com/acme/repo.git",
+        ],
+    );
+    git(&repo, &["remote", "add", "mirror", "/srv/mirrors/repo.git"]);
+    let (server, bodies) = recording_server();
+    let out = wend_at(
+        &tmp.path().join("home"),
+        &repo,
+        &["why", "retry.rs:1", "--json"],
+        Some(&server),
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["warnings"], serde_json::json!([]), "{v}");
+    let sent: serde_json::Value = serde_json::from_str(&bodies.lock().unwrap()[0]).unwrap();
+    let top = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .unwrap();
+    let top = String::from_utf8_lossy(&top.stdout).trim().to_string();
+    assert_eq!(sent["root_hash"], wend_core::why::root_hash(&top));
+    assert_eq!(sent["root_commit"].as_str().map(str::len), Some(40));
+    assert_eq!(
+        sent["remotes"],
+        serde_json::json!(["/srv/mirrors/repo.git", "example.com/acme/repo"]),
+        "the same remotes uploads send"
+    );
+    assert!(
+        !sent.to_string().contains(&top),
+        "the checkout's path never leaves"
+    );
+    // The cloud's qualified hit and the local one are the same session, kept once.
+    let hits = v["hits"].as_array().unwrap();
+    assert_eq!(
+        hits.iter().filter(|h| h["session_id"] == SESSION).count(),
+        1
+    );
+    assert_eq!(hits[0]["confirmed"], true);
+}

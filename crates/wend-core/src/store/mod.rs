@@ -5,6 +5,7 @@
 //! one connection (a CLI invocation does one job and exits).
 
 pub mod schema;
+mod why;
 
 use crate::error::Result;
 use crate::index::AssembledSession;
@@ -341,11 +342,13 @@ impl Store {
             let mut stmt = tx.prepare_cached(
                 "INSERT INTO messages(session_fk, uuid, parent_uuid, line_no, source_file,
                     type, subtype, role, ts, cwd, content_json, text_for_fts,
-                    is_sidechain, is_compact_summary)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                    is_sidechain, is_compact_summary, is_meta)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
             )?;
             for m in &s.messages {
                 let content_json = serde_json::to_string(&m.blocks).unwrap_or_default();
+                let is_meta =
+                    m.role.as_deref() == Some("user") && why::is_meta(&why::text_of(&m.blocks));
                 stmt.execute(params![
                     session_fk,
                     m.uuid,
@@ -360,9 +363,19 @@ impl Store {
                     content_json,
                     m.fts_text,
                     m.is_sidechain as i64,
-                    m.is_compact_summary as i64
+                    m.is_compact_summary as i64,
+                    is_meta as i64
                 ])?;
             }
+        }
+        // Edit spans (`why`): Claude Code only, the one source with edit data.
+        if s.source_kind == "claude" {
+            let spans = crate::why::extract_spans(
+                s.messages
+                    .iter()
+                    .map(|m| (m.line_no as i64, m.blocks.as_slice())),
+            );
+            why::insert_spans(&tx, session_fk, &spans)?;
         }
         {
             let mut stmt = tx.prepare_cached(

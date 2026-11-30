@@ -30,6 +30,25 @@ pub fn text(s: &str) -> (String, Vec<Hit>) {
         .unwrap_or_else(|| (s.to_string(), Vec::new()))
 }
 
+/// The byte ranges [`text`] would redact in `s`, sorted; overlaps are not
+/// merged. For callers that must keep positions (`wend why` drops every hunk
+/// line that intersects one).
+pub fn secret_ranges(s: &str) -> Vec<(usize, usize)> {
+    let mut ranges: Vec<(usize, usize)> = engine::Engine::get()
+        .find(s, true)
+        .into_iter()
+        .map(|(start, end, _)| (start, end))
+        .collect();
+    ranges.sort_unstable();
+    ranges
+}
+
+/// Is `path` a secrets file by name (`.env`, keys, credentials ...), the
+/// path policy the transcript scrubber applies to tool calls?
+pub fn is_sensitive_path(path: &str) -> bool {
+    policy::is_sensitive(path)
+}
+
 /// How many rules are loaded (gitleaks + wend).
 pub fn rule_count() -> usize {
     engine::Engine::get().rule_count()

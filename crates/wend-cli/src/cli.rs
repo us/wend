@@ -281,6 +281,23 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Which session wrote a committed line, and why.
+    ///
+    /// Run inside the repository. Only hashes of the commit's lines around the
+    /// target leave this machine, never code or file names.
+    Why {
+        /// `<file>:<line>`, the file relative to the current directory.
+        target: String,
+        /// Only this team's shared sessions.
+        #[arg(long, conflicts_with = "local")]
+        team: Option<String>,
+        /// Only this machine's index, even when logged in.
+        #[arg(long)]
+        local: bool,
+        /// Emit machine-readable JSON (for the skill).
+        #[arg(long)]
+        json: bool,
+    },
     /// Create and manage teams of wend cloud accounts.
     Team {
         #[command(subcommand)]

@@ -195,6 +195,8 @@ fn the_plugin_pre_approves_only_read_only_wend_commands() {
         "wend index *",
         "wend messages *",
         "wend search --local *",
+        "wend why *",
+        "wend team ls*",
     ];
     // A skill that may also run an interpreter could pass what it reads to
     // code, so it may only read this machine's own index.
