@@ -48,11 +48,21 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(ok, "git {args:?}");
 }
 
+/// A canonical path the way an agent writes it: on Windows `C:\x`, not the
+/// verbatim `\\?\C:\x` that `canonicalize` returns.
+fn plain(p: std::path::PathBuf) -> std::path::PathBuf {
+    let s = p.to_string_lossy().into_owned();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.get(1..2) == Some(":") => rest.into(),
+        _ => p,
+    }
+}
+
 /// A repository whose `retry.rs` a Claude Code session wrote, indexed.
 fn setup() -> (tempfile::TempDir, std::path::PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
-    let repo = std::fs::canonicalize(tmp.path()).unwrap().join("repo");
+    let repo = plain(std::fs::canonicalize(tmp.path()).unwrap()).join("repo");
     std::fs::create_dir_all(home.join("projects/-x")).unwrap();
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q"]);
