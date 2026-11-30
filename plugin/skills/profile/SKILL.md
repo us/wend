@@ -1,7 +1,7 @@
 ---
 name: profile
 description: "Read the user's ENTIRE Claude Code message history with a multi-agent workflow, mine the working preferences that recur across almost all their tasks, verify each against the whole corpus, and distill them into a CLAUDE.md block so they never have to repeat them. Language-agnostic. Triggers: 'analyze how I use Claude', 'build my profile', 'update my CLAUDE.md from my history', 'find the patterns across all my work', 'mine my sessions'."
-allowed-tools: ["Bash(wend *)", "Bash(uv run python *)", "Bash(python3 *)", "Read", "Edit", "Write", "Workflow"]
+allowed-tools: ["Bash(wend index *)", "Bash(wend messages *)", "Bash(uv run python *)", "Bash(python3 *)", "Read", "Edit", "Write", "Workflow"]
 ---
 
 # Personal Profile (multi-agent)

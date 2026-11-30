@@ -785,6 +785,8 @@ pub fn resume(
     cwd: Option<PathBuf>,
     yes: bool,
 ) -> Result<Option<SessionRef>> {
+    // A fork pulls a teammate's text into this agent's history.
+    crate::require_terminal("wend resume (fork of a teammate's session)")?;
     let all = teams(client)?;
     let found = find_in(client, &all, id, team, member, false)?;
     let s = &found.session.session;

@@ -305,7 +305,7 @@ pub enum Command {
     },
     /// Connect this machine to wend cloud with a one-time enrollment token.
     Login {
-        /// Enrollment token (or set WEND_ENROLL_TOKEN, or pipe it on stdin).
+        /// Enrollment token (or set WEND_ENROLL_TOKEN).
         #[arg(long, num_args = 0..=1, default_missing_value = "")]
         enroll: Option<String>,
         /// Server URL you were given (https; plain http only for localhost).

@@ -256,7 +256,7 @@ pub fn login(
         },
     };
     if token.is_empty() {
-        bail!("no enrollment token given (argument, WEND_ENROLL_TOKEN, or stdin)");
+        bail!("no enrollment token given: pass --enroll <token> or set WEND_ENROLL_TOKEN");
     }
     let server =
         check_server(server.as_deref().ok_or_else(|| {

@@ -1,7 +1,7 @@
 ---
 description: Search your past agent sessions (Claude Code, Codex, opencode) by keyword.
 argument-hint: <query>
-allowed-tools: ["Bash(wend *)"]
+allowed-tools: ["Bash(wend search *)", "Bash(wend show *)", "Bash(wend resume *)", "Bash(wend name *)"]
 ---
 
 Run `wend search "$ARGUMENTS" --limit 15` and present the results as a numbered
