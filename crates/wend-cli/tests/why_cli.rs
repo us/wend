@@ -261,11 +261,15 @@ fn the_cloud_gets_the_root_hash_and_fingerprint_and_its_hit_is_confirmed() {
     let top = String::from_utf8_lossy(&top.stdout).trim().to_string();
     assert_eq!(sent["root_hash"], wend_core::why::root_hash(&top));
     assert_eq!(sent["root_commit"].as_str().map(str::len), Some(40));
-    assert_eq!(
-        sent["remotes"],
-        serde_json::json!(["/srv/mirrors/repo.git", "example.com/acme/repo"]),
-        "the same remotes uploads send"
-    );
+    // The same remotes uploads send; Git for Windows reports the local mirror
+    // as `C:/srv/...`.
+    let remotes = sent["remotes"].as_array().expect("remotes");
+    assert_eq!(remotes.len(), 2, "the same remotes uploads send");
+    assert!(remotes[0]
+        .as_str()
+        .unwrap()
+        .ends_with("/srv/mirrors/repo.git"));
+    assert_eq!(remotes[1], "example.com/acme/repo");
     assert!(
         !sent.to_string().contains(&top),
         "the checkout's path never leaves"

@@ -976,13 +976,10 @@ mod tests {
         assert_eq!(req.root_hash, root_hash(&t.root.to_string_lossy()));
         // Numbers, plus the fingerprint uploads already send (every remote):
         // no code, and not the checkout's path.
-        assert_eq!(
-            req.remotes,
-            vec![
-                "/Users/ada/mirrors/conf.git".to_string(),
-                "example.com/acme/conf".to_string()
-            ]
-        );
+        // Git for Windows reports the local mirror as `C:/Users/...`.
+        assert_eq!(req.remotes.len(), 2);
+        assert!(req.remotes[0].ends_with("/Users/ada/mirrors/conf.git"));
+        assert_eq!(req.remotes[1], "example.com/acme/conf");
         assert!(!body.contains(&*d.to_string_lossy()));
         let v: Value = serde_json::from_str(&body).unwrap();
         for (k, val) in v.as_object().unwrap() {
