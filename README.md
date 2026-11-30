@@ -137,6 +137,14 @@ wend resume <id>                        # prints the cd + resume command for tha
 wend name <id> "payment-spike"          # alias a session so you can find it later
 wend tree [project]                     # worktree/session topology
 ```
+Commands that change what you share (`share`, `team create|add|accept|remove|delete`,
+`offload`, `login`, forking a teammate's session with `resume`, and `sync --yes`
+when it would add a source never uploaded before) only run from a terminal, so an
+agent cannot be talked into them. This protects agents that run with
+pre-approved permissions, like wend's own skills; an agent given unrestricted
+shell access can do anything you can. To script them, set
+`WEND_ALLOW_NONINTERACTIVE=1` for that one command.
+
 Short session-id prefixes work everywhere (`wend show f8bd399d`); ambiguous
 prefixes list the candidates. Results are tagged by source
 (`[claude|…]`, `[codex|…]`, `[opencode|…]`).

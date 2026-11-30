@@ -1,7 +1,7 @@
 ---
 name: skill-forge
 description: "Generate a topic-specific skill from the user's own history. Given a topic (e.g. 'marketing video/image generation'), find every related past session via wend, collect ALL the user's messages from those sessions, learn what they want and what they reject on that topic, and write a ready-to-use skill capturing it. Triggers: 'make a skill for X', 'generate a skill about X', 'benim X konusunda ne istediğimi skill yap', 'X icin skill uret', 'skill generator'."
-allowed-tools: ["Bash(wend *)", "Bash(uv run python *)", "Bash(python3 *)", "Read", "Edit", "Write"]
+allowed-tools: ["Bash(wend index *)", "Bash(wend messages *)", "Bash(wend search --local *)", "Bash(uv run python *)", "Bash(python3 *)", "Read", "Edit", "Write"]
 ---
 
 # Skill Forge
@@ -35,7 +35,7 @@ specific, distinctive terms/phrases over broad ones (broad words like "video" or
 ```
 mkdir -p /tmp/topic
 for q in "reklam" "promo video" "afiş" "sizzle" "tanıtım videosu" ...; do
-  wend search "$q" --role user --json --limit 100
+  wend search --local "$q" --role user --json --limit 100
 done | python3 -c 'import json,sys; ids=set();
 [ids.update(h["session_id"] for h in json.loads(l)) for l in sys.stdin if l.strip()];
 print("\n".join(ids))' > /tmp/topic/sessions.txt

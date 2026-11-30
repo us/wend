@@ -528,10 +528,31 @@ fn run(args: Cli) -> Result<()> {
             enroll,
             server,
             device_name,
-        } => cloud::login(enroll, server, device_name),
+        } => {
+            require_terminal("wend login")?;
+            cloud::login(enroll, server, device_name)
+        }
         Command::Logout => cloud::logout(),
-        Command::Team { action } => team::run(action),
-        Command::Share { team, yes } => team::share(team, yes),
+        Command::Team { action } => {
+            use cli::TeamAction as T;
+            let name = match &action {
+                T::Create { .. } => Some("wend team create"),
+                T::Add { .. } => Some("wend team add"),
+                T::Accept { .. } => Some("wend team accept"),
+                T::Remove { .. } => Some("wend team remove"),
+                T::Delete { .. } => Some("wend team delete"),
+                // Leaving and listing never widen what is shared.
+                T::Leave { .. } | T::Ls { .. } => None,
+            };
+            if let Some(name) = name {
+                require_terminal(name)?;
+            }
+            team::run(action)
+        }
+        Command::Share { team, yes } => {
+            require_terminal("wend share")?;
+            team::share(team, yes)
+        }
         Command::Unshare { name, team } => team::unshare(name, team),
         Command::Sync {
             dry_run,
@@ -542,7 +563,12 @@ fn run(args: Cli) -> Result<()> {
             older_than,
             dry_run,
             yes,
-        } => sync::offload(older_than, dry_run, yes),
+        } => {
+            if !dry_run {
+                require_terminal("wend offload")?;
+            }
+            sync::offload(older_than, dry_run, yes)
+        }
 
         Command::Name { id, alias } => {
             if alias.trim().is_empty() {
@@ -617,6 +643,27 @@ fn run(args: Cli) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// Commands that change what is shared or deleted run only when a person
+/// is at a terminal: an agent reading planted text in a teammate's session
+/// must not be able to run them, `--yes` or not. `WEND_ALLOW_NONINTERACTIVE=1`
+/// is the explicit opt-in for scripts; the refusal never names it, so an
+/// injected instruction cannot simply prefix it.
+pub(crate) fn require_terminal(command: &str) -> Result<()> {
+    use std::io::IsTerminal;
+    check_terminal(
+        command,
+        std::io::stdin().is_terminal(),
+        std::env::var("WEND_ALLOW_NONINTERACTIVE").ok().as_deref(),
+    )
+}
+
+fn check_terminal(command: &str, terminal: bool, allow: Option<&str>) -> Result<()> {
+    if terminal || allow == Some("1") {
+        return Ok(());
+    }
+    anyhow::bail!("{command} changes what you share; run it yourself in a terminal")
 }
 
 fn open_store() -> Result<Store> {
@@ -1108,7 +1155,22 @@ fn one_line(s: &str, n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_range, resume_command};
+    use super::{check_terminal, parse_range, resume_command};
+
+    #[test]
+    fn sharing_commands_need_a_person_or_an_explicit_opt_in() {
+        let err = check_terminal("wend share", false, None)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "wend share changes what you share; run it yourself in a terminal"
+        );
+        assert!(!err.contains("WEND_"), "the override is never advertised");
+        assert!(check_terminal("wend share", false, Some("0")).is_err());
+        assert!(check_terminal("wend share", false, Some("1")).is_ok());
+        assert!(check_terminal("wend share", true, None).is_ok());
+    }
 
     #[test]
     fn resume_commands_from_cloud_data_are_sanitized() {

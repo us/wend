@@ -1181,7 +1181,12 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
     if !pending.is_empty() && !dry_run {
         let granted = match mode {
             Mode::Background => false,
-            Mode::Interactive { yes: true, .. } => true,
+            // Consenting a new source widens what leaves this machine: only
+            // a person at a terminal may do it, `--yes` or not.
+            Mode::Interactive { yes: true, .. } => {
+                crate::require_terminal("wend sync --yes")?;
+                true
+            }
             Mode::Interactive { .. } => confirm_sources(&pending)?,
         };
         if granted {
