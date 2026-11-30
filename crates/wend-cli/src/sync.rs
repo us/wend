@@ -823,7 +823,7 @@ fn resolve_local(top: &Path, url: &str) -> String {
 
 /// A path as text, without the verbatim prefix Windows' canonical paths
 /// carry (`\\?\C:\x` -> `C:\x`), the way git and people write it.
-fn plain_path(p: &Path) -> String {
+pub(crate) fn plain_path(p: &Path) -> String {
     let s = p.to_string_lossy().into_owned();
     match s.strip_prefix(r"\\?\") {
         Some(rest) if cfg!(windows) && rest.get(1..2) == Some(":") => rest.to_string(),

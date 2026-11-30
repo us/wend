@@ -281,6 +281,12 @@ pub(crate) fn trace(here: &Path, file: &Path, line: usize) -> Result<Traced> {
                 file.display()
             )
         })?;
+    // The root as agents write absolute paths: canonical (long names, real
+    // folders), and on Windows `C:\x` rather than git's `C:/x` or a verbatim
+    // `\\?\C:\x`, so `root_hash` meets the edits' own prefixes.
+    let root = PathBuf::from(sync::plain_path(
+        &std::fs::canonicalize(&root).unwrap_or(root),
+    ));
     let range = format!("{line},{line}");
     let path = here.join(file);
     let path = path.to_string_lossy();
