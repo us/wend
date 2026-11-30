@@ -7,7 +7,7 @@
 //! `sync` and `offload` only add the HTTP calls and the prompts.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::io::{IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -647,7 +647,9 @@ fn record_entry(path: &Path, entry: &LedgerEntry) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let new = !path.exists();
     let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).append(true).read(true);
+    // Read and write, not append: Windows refuses `set_len` on an
+    // append-only handle.
+    opts.create(true).read(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -659,6 +661,7 @@ fn record_entry(path: &Path, entry: &LedgerEntry) -> Result<()> {
     f.read_to_end(&mut old)?;
     let keep = old.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1) as u64;
     f.set_len(keep)?;
+    f.seek(std::io::SeekFrom::Start(keep))?;
     let mut line = serde_json::to_string(entry)?;
     line.push('\n');
     if let Err(e) = f.write_all(line.as_bytes()).and_then(|_| f.sync_all()) {
@@ -815,10 +818,17 @@ fn resolve_local(top: &Path, url: &str) -> String {
         return url.to_string();
     }
     let joined = top.join(url);
-    std::fs::canonicalize(&joined)
-        .unwrap_or(joined)
-        .to_string_lossy()
-        .into_owned()
+    plain_path(&std::fs::canonicalize(&joined).unwrap_or(joined))
+}
+
+/// A path as text, without the verbatim prefix Windows' canonical paths
+/// carry (`\\?\C:\x` -> `C:\x`), the way git and people write it.
+fn plain_path(p: &Path) -> String {
+    let s = p.to_string_lossy().into_owned();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if cfg!(windows) && rest.get(1..2) == Some(":") => rest.to_string(),
+        _ => s,
+    }
 }
 
 /// `https://user:token@host/x` -> `https://host/x` (credentials never leave).
@@ -2145,14 +2155,16 @@ mod tests {
         let (a, b) = (checkout("a"), checkout("b"));
         let fa = compute_fingerprint(&a).unwrap();
         let fb = compute_fingerprint(&b).unwrap();
-        let origin_a = std::fs::canonicalize(dir.path().join("a/origin")).unwrap();
-        assert_eq!(
-            fa.remotes,
-            vec![
-                origin_a.to_string_lossy().into_owned(),
-                "/srv/Git Mirrors/public.git".to_string()
-            ],
-            "origin first, resolved; the path with a space whole"
+        let origin_a = plain_path(&std::fs::canonicalize(dir.path().join("a/origin")).unwrap());
+        assert_eq!(fa.remotes.len(), 2, "{:?}", fa.remotes);
+        assert_eq!(fa.remotes[0], origin_a, "origin first, resolved");
+        assert!(!origin_a.starts_with(r"\\?\"), "{origin_a}");
+        // Git for Windows may store `/srv/...` as `C:/srv/...`; either way
+        // the path with a space stays whole.
+        assert!(
+            fa.remotes[1].ends_with("/srv/Git Mirrors/public.git"),
+            "{:?}",
+            fa.remotes
         );
         assert_ne!(
             wend_core::remote::normalize_set(&fa.remotes),
