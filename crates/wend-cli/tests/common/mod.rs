@@ -64,3 +64,18 @@ pub fn fake_server(replies: Vec<(&'static str, String)>) -> (String, Arc<Mutex<V
     });
     (url, seen)
 }
+
+/// A server that accepts connections and answers nothing for `delay`.
+pub fn slow_server(delay: std::time::Duration) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                std::thread::sleep(delay);
+                drop(stream);
+            });
+        }
+    });
+    url
+}

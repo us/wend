@@ -59,7 +59,7 @@ fn upload_agent() -> ureq::Agent {
     agent_with_timeout(Duration::from_secs(30 * 60))
 }
 
-fn agent_with_timeout(timeout: Duration) -> ureq::Agent {
+pub(crate) fn agent_with_timeout(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         // A token must never follow a redirect to another host.
         .max_redirects(0)

@@ -244,6 +244,8 @@ pub(crate) struct Prepared {
     cwd: Option<String>,
     /// Lines blanked because a fork inherited them.
     blanked: usize,
+    /// Lines blanked because they carry wend's own team recall output.
+    hook_blanked: usize,
     /// A blanked line carried an identity: the upload is `x-wend-partial`,
     /// it cannot be resumed elsewhere, and offload keeps the file.
     partial: bool,
@@ -290,6 +292,11 @@ fn prepare_text(
     }
     let (blanked_text, blanked, partial) = inh.blank(raw, c.kind, &c.key)?;
     let raw = blanked_text.as_deref().unwrap_or(raw);
+    // Teammates' passages that `wend hook prompt` injected do not travel on:
+    // blanked like inherited lines (counted apart; offload keeps the file),
+    // but they do not make the upload partial.
+    let (hook_text, hook_blanked) = blank_hook_output(raw);
+    let raw = hook_text.as_deref().unwrap_or(raw);
     let mut scrubber = Scrubber::new(Format::from_source(c.kind.source()));
     let mut out = String::with_capacity(raw.len());
     let mut hits: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -334,9 +341,84 @@ fn prepare_text(
         hits,
         dropped,
         blanked,
+        hook_blanked,
         partial,
         keep_fingerprint: false,
     })
+}
+
+/// Every line carrying wend's prompt hook output emptied of it (line numbers
+/// stay); `None` when there is none.
+fn blank_hook_output(raw: &str) -> (Option<String>, usize) {
+    if !raw.contains(crate::recall::HEADER) && !raw.contains("wend hook prompt") {
+        return (None, 0);
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut n = 0;
+    for line in raw.split_inclusive('\n') {
+        let body = line.strip_suffix('\n').unwrap_or(line);
+        if crate::recall::carries_hook_output(body) {
+            n += 1;
+            out.push_str(&without_hook_payload(body));
+            out.push_str(&line[body.len()..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    ((n > 0).then_some(out), n)
+}
+
+/// A hook line without its payload. A line with a `uuid` (a Claude Code
+/// record other records point to through `parentUuid`) keeps itself, its
+/// identity and its chain, and its attachment keeps every key with an empty
+/// value (strings `""`, arrays `[]`; `type`, `hookName`, `hookEvent` kept),
+/// since Claude Code reads e.g. `content.length`. The outer `rendered` copy
+/// goes, so no empty reminder block reaches the API. Every other string
+/// holding wend's header is emptied, so a resume elsewhere still has the
+/// whole conversation. Any other line (a request copy) is emptied whole, and
+/// so is a line that would still hold the header.
+fn without_hook_payload(line: &str) -> String {
+    use serde_json::Value;
+    fn strip(v: &mut Value) {
+        match v {
+            Value::String(s) if s.contains(crate::recall::HEADER) => s.clear(),
+            Value::Array(a) => a.iter_mut().for_each(strip),
+            Value::Object(m) => m.values_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    fn empty(v: &mut Value) {
+        match v {
+            Value::String(s) => s.clear(),
+            Value::Array(a) => a.clear(),
+            Value::Object(m) => m.values_mut().for_each(empty),
+            _ => {}
+        }
+    }
+    let Ok(mut v) = serde_json::from_str::<Value>(line) else {
+        return String::new();
+    };
+    if v.get("uuid").is_none_or(|u| !u.is_string()) {
+        return String::new();
+    }
+    if let Some(m) = v.as_object_mut() {
+        m.remove("rendered");
+        m.remove("renderedRole");
+    }
+    if let Some(att) = v.get_mut("attachment").and_then(Value::as_object_mut) {
+        for (k, val) in att.iter_mut() {
+            if !matches!(k.as_str(), "type" | "hookName" | "hookEvent") {
+                empty(val);
+            }
+        }
+    }
+    strip(&mut v);
+    let kept = v.to_string();
+    if kept.contains(crate::recall::HEADER) {
+        String::new()
+    } else {
+        kept
+    }
 }
 
 // ---------- inherited lines (forks) ----------
@@ -854,7 +936,7 @@ fn strip_userinfo(url: &str) -> String {
 
 // ---------- local state: consent, offloaded, lock, log ----------
 
-fn state_path(name: &str) -> Result<PathBuf> {
+pub(crate) fn state_path(name: &str) -> Result<PathBuf> {
     let creds = config::credentials_path()?;
     Ok(creds
         .parent()
@@ -979,16 +1061,26 @@ fn try_lock_at(path: &Path) -> Result<Option<Lock>> {
 
 /// The sync lock, waiting up to `secs` for a running sync or offload.
 pub(crate) fn lock_wait(secs: u64) -> Result<Lock> {
-    let path = state_path("sync.lock")?;
+    lock_named("sync.lock", secs).map_err(|_| {
+        anyhow::anyhow!("a wend sync or offload is still running; try again in a minute")
+    })
+}
+
+/// The lock file `name` in wend's data folder, waiting up to `secs`.
+pub(crate) fn lock_named(name: &str, secs: u64) -> Result<Lock> {
+    let path = state_path(name)?;
     let start = Instant::now();
     loop {
         if let Some(l) = try_lock_at(&path)? {
             return Ok(l);
         }
         if start.elapsed().as_secs() >= secs {
-            bail!("a wend sync or offload is still running; try again in a minute");
+            bail!(
+                "{} is held by another wend; try again shortly",
+                path.display()
+            );
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
@@ -1016,6 +1108,8 @@ struct Summary {
     dropped: usize,
     /// Lines left out because a fork inherited them.
     blanked: usize,
+    /// Lines left out because they carry wend's own team recall output.
+    hook_blanked: usize,
     /// Sources with work that this device never consented to.
     waiting: BTreeMap<&'static str, usize>,
     warnings: Vec<String>,
@@ -1061,6 +1155,12 @@ impl Summary {
             out.push(format!(
                 "{} lines inherited from teammates' sessions left out",
                 self.blanked
+            ));
+        }
+        if self.hook_blanked > 0 {
+            out.push(format!(
+                "{} lines of wend's own team recall output left out",
+                self.hook_blanked
             ));
         }
         if self.gz_skipped > 0 {
@@ -1276,6 +1376,7 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
             }
             s.dropped += p.dropped;
             s.blanked += p.blanked;
+            s.hook_blanked += p.hook_blanked;
             if dry_run {
                 if !p.hits.is_empty() {
                     println!("{}", p.candidate.key);
@@ -1287,6 +1388,12 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
                 continue;
             }
             upload_one(client, &known, p, &mut s)?;
+        }
+    }
+    if !dry_run {
+        if let Err(e) = crate::team::refresh_recall(client) {
+            s.warnings
+                .push(format!("team recall coverage not refreshed: {e:#}"));
         }
     }
     Ok(s)
@@ -1697,7 +1804,7 @@ fn plan_offload(
         let Ok(mut p) = prepare_text(candidate, &raw, false, inh) else {
             continue;
         };
-        if p.blanked > 0 {
+        if p.blanked > 0 || p.hook_blanked > 0 {
             continue;
         }
         if p.hash != entry.received_hash {
@@ -2178,7 +2285,16 @@ mod tests {
         #[cfg(unix)]
         assert!(try_lock_at(&path).unwrap().is_none());
         drop(first);
-        assert!(try_lock_at(&path).unwrap().is_some());
+        // A child forked by a parallel test holds a copy of the descriptor
+        // until it execs, so the release can take a moment to show.
+        let again = (0..100).any(|_| {
+            let got = try_lock_at(&path).unwrap().is_some();
+            if !got {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            got
+        });
+        assert!(again);
     }
 
     #[test]
@@ -2924,6 +3040,158 @@ mod tests {
             classify(vec![c], &known, &HashSet::new(), &HashSet::new(), &mut s).len(),
             1
         );
+    }
+
+    /// A real Claude Code transcript (redacted) in which `wend hook prompt`
+    /// injected a passage: its system message, additional context and the
+    /// request copy (`api-request-blob`) carry it. Its `hook_success` line
+    /// (line 9) is hand-made from the shape seen on this Mac (`command`, and
+    /// `stdout` and `content` holding the hook's whole JSON output as an
+    /// escaped string): the captured Claude Code version did not write one.
+    const HOOK_CAPTURE: &str = include_str!("../tests/fixtures/claude-hook-capture.jsonl");
+
+    #[test]
+    fn injected_team_passages_never_leave_and_offload_keeps_the_file() {
+        let p = prepare_text(
+            cand("/p/s.jsonl", Kind::Claude),
+            HOOK_CAPTURE,
+            false,
+            &Inherited::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            (p.blanked, p.hook_blanked),
+            (0, 4),
+            "hook_success, system message, context, request copy"
+        );
+        // Every parentUuid still resolves, as it does in the capture (a
+        // resume elsewhere keeps the conversation before the injection).
+        let chain_ok = |text: &str| {
+            let rows: Vec<serde_json::Value> = text
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| serde_json::from_str(l).expect("every kept line is JSON"))
+                .collect();
+            let ids: HashSet<&str> = rows.iter().filter_map(|r| r["uuid"].as_str()).collect();
+            rows.iter()
+                .filter_map(|r| r["parentUuid"].as_str())
+                .all(|p| ids.contains(p))
+        };
+        assert!(chain_ok(HOOK_CAPTURE), "the capture's own chain");
+        let body_text = uploaded(&p);
+        assert!(chain_ok(&body_text), "the chain survives blanking");
+        assert_eq!(body_text.matches(crate::recall::HEADER).count(), 0);
+        // Each kept hook line has its attachment's keys, emptied, and no
+        // rendered copy.
+        let mut kept = 0;
+        for (before, after) in HOOK_CAPTURE.lines().zip(body_text.lines()) {
+            if before == after || after.is_empty() {
+                continue;
+            }
+            kept += 1;
+            let b: serde_json::Value = serde_json::from_str(before).unwrap();
+            let a: serde_json::Value = serde_json::from_str(after).unwrap();
+            assert_eq!(a["uuid"], b["uuid"]);
+            assert_eq!(a["parentUuid"], b["parentUuid"]);
+            assert!(a.get("rendered").is_none() && a.get("renderedRole").is_none());
+            let (ba, aa) = (
+                b["attachment"].as_object().unwrap(),
+                a["attachment"].as_object().unwrap(),
+            );
+            assert_eq!(
+                ba.keys().collect::<Vec<_>>(),
+                aa.keys().collect::<Vec<_>>(),
+                "same attachment keys"
+            );
+            for (k, val) in aa {
+                match k.as_str() {
+                    "type" | "hookName" | "hookEvent" => assert_eq!(val, &ba[k]),
+                    _ => assert!(
+                        val.as_str().is_some_and(str::is_empty)
+                            || val.as_array().is_some_and(Vec::is_empty)
+                            || !(val.is_string() || val.is_array()),
+                        "{k}: {val}"
+                    ),
+                }
+            }
+        }
+        assert_eq!(
+            kept, 3,
+            "hook_success, system message, context keep their records"
+        );
+        assert!(!p.partial, "resume elsewhere still works");
+        let body = uploaded(&p);
+        assert!(!body.contains("we chose kafka") && !body.contains(crate::recall::HEADER));
+        assert!(
+            body.contains("why did we pick kafka"),
+            "the user's own prompt stays"
+        );
+        assert_eq!(body.lines().count(), HOOK_CAPTURE.lines().count());
+        assert!(body.contains("\"type\":\"assistant\""), "the rest stays");
+
+        // A Codex rollout that recorded the injected context too.
+        let codex = format!(
+            "{}\n",
+            serde_json::json!({"type":"event_msg","payload":{"type":"hook_context",
+                "text": format!("{}\n- ada@example.com: kafka", crate::recall::HEADER)}})
+        );
+        let p = prepare_text(
+            cand("/c/r.jsonl", Kind::Codex),
+            &codex,
+            false,
+            &Inherited::default(),
+        )
+        .unwrap();
+        assert_eq!(p.hook_blanked, 1);
+
+        // The user's own lines that merely contain the hook's command (the
+        // README snippet pasted, a hooks.json written) are kept.
+        let pasted = format!(
+            "{}\n",
+            serde_json::json!({"type":"user","uuid":"u9","message":{"role":"user","content":
+                r#"add {"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"wend hook prompt"}]}]}} to hooks.json"#}})
+        );
+        let p = prepare_text(
+            cand("/p/x.jsonl", Kind::Claude),
+            &pasted,
+            false,
+            &Inherited::default(),
+        )
+        .unwrap();
+        assert_eq!(p.hook_blanked, 0);
+        assert!(uploaded(&p).contains("wend hook prompt"));
+
+        // Offload keeps a file with blanked lines.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        std::fs::write(&path, HOOK_CAPTURE).unwrap();
+        let t = std::fs::FileTimes::new()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(40 * 86_400));
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(t)
+            .unwrap();
+        let key = path.to_string_lossy().into_owned();
+        let hash = prepare_text(
+            cand(&key, Kind::Claude),
+            HOOK_CAPTURE,
+            false,
+            &Inherited::default(),
+        )
+        .unwrap()
+        .hash;
+        let e = entry(&key, &hash, &std::fs::metadata(&path).unwrap(), "done");
+        let known: Known = [(e.original_path.as_str(), &e)].into_iter().collect();
+        let plan = plan_offload(
+            vec![(path, Kind::Claude)],
+            &known,
+            &Inherited::default(),
+            now_ns(),
+            7,
+        );
+        assert!(plan.items.is_empty() && plan.reupload.is_empty());
     }
 
     #[test]

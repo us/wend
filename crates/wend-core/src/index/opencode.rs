@@ -303,6 +303,7 @@ fn assemble_opencode(s: RawSession, messages: Vec<RawMessage>) -> AssembledSessi
             cwd: Some(s.directory.clone()),
             is_sidechain: false,
             is_compact_summary: false,
+            is_meta: false,
             blocks,
             fts_text: fts_parts.join("\n"),
         });

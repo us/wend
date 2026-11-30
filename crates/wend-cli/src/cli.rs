@@ -100,6 +100,32 @@ pub enum TeamAction {
         /// Only this team.
         team: Option<String>,
     },
+    /// Turn team recall on or off for the current folder: when on, your
+    /// agent's prompts here get up to three passages of teammates' shared
+    /// sessions.
+    Recall {
+        /// `on` or `off`.
+        #[arg(value_enum)]
+        state: Switch,
+        /// The team (needed when you are in more than one).
+        #[arg(long)]
+        team: Option<String>,
+    },
+}
+
+/// `on` or `off`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Switch {
+    On,
+    Off,
+}
+
+/// `wend hook ...`: run by agent hooks, not by hand.
+#[derive(Debug, Subcommand)]
+pub enum HookKind {
+    /// Claude Code or Codex `UserPromptSubmit`: reads the hook input on
+    /// stdin and prints team passages for the prompt, or nothing.
+    Prompt,
 }
 
 #[derive(Debug, Subcommand)]
@@ -297,6 +323,11 @@ pub enum Command {
         /// Emit machine-readable JSON (for the skill).
         #[arg(long)]
         json: bool,
+    },
+    /// Entry points for agent hooks (see the plugin's hooks.json).
+    Hook {
+        #[command(subcommand)]
+        kind: HookKind,
     },
     /// Create and manage teams of wend cloud accounts.
     Team {

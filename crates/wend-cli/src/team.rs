@@ -2,6 +2,7 @@
 //! reading or forking a teammate's session. Every line printed from cloud
 //! data goes through [`safe`].
 
+use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
@@ -14,6 +15,7 @@ use wend_core::{config, remote};
 
 use crate::cli::TeamAction;
 use crate::cloud::{self, Client, CloudSession, ServerError, Shown};
+use crate::recall;
 use crate::render::safe;
 use crate::sync;
 
@@ -390,6 +392,7 @@ pub fn run(action: TeamAction) -> Result<()> {
                 "joined {}; run `wend share` inside a repository to share its sessions with the team",
                 p.team
             ));
+            say(&format!("{} {RECALL_SWITCH}", recall_notice(&p.team)));
         }
         TeamAction::Remove { args } => {
             let (team, email) = team_and_email(&args)?;
@@ -408,6 +411,9 @@ pub fn run(action: TeamAction) -> Result<()> {
                 anyhow!("the server did not say which account you are; ask an owner to run `wend team remove`")
             })?;
             client.delete(&format!("/v1/teams/{}/members/{}", seg(&t.id), seg(me)))?;
+            recall::update_existing(|c| {
+                c.teams.remove(&t.id);
+            })?;
             say(&format!("left {}; your shares in it are gone", t.name));
         }
         TeamAction::Delete { team, yes } => {
@@ -438,9 +444,13 @@ pub fn run(action: TeamAction) -> Result<()> {
                 return Ok(());
             }
             client.delete(&format!("/v1/teams/{}", seg(&t.id)))?;
+            recall::update_existing(|c| {
+                c.teams.remove(&t.id);
+            })?;
             say(&format!("deleted team {}", t.name));
         }
         TeamAction::Ls { team } => ls(&teams(&client)?, team.as_deref())?,
+        TeamAction::Recall { state, team } => recall_switch(&client, state, team.as_deref())?,
     }
     Ok(())
 }
@@ -723,7 +733,8 @@ fn share_folder(team: Option<String>, yes: bool) -> Result<()> {
             "{folder} is already shared with {}; `wend team ls` shows it",
             t.name
         ));
-        return Ok(());
+        // A retry after the share was made but coverage was not written.
+        return cover_folder(t, &folder);
     }
     for l in folder_consent(&all, t, &folder, &pv) {
         say(&l);
@@ -747,6 +758,29 @@ fn share_folder(team: Option<String>, yes: bool) -> Result<()> {
         "shared folder {name} with {}; `wend unshare {name}` stops it",
         t.name
     ));
+    cover_folder(t, &folder)
+}
+
+/// Team recall covers this shared folder (from `share --folder`).
+fn cover_folder(t: &Team, folder: &str) -> Result<()> {
+    recall::update(|c| c.team(&t.id, &t.name).add_folder(folder))?;
+    say(&recall_notice(&t.name));
+    Ok(())
+}
+
+/// Team recall covers this shared checkout (from `share`).
+fn cover_repo(t: &Team, root: &Path, root_commit: &str, remotes: &[String]) -> Result<()> {
+    let Some(toplevel) = sync::upload_cwd(&root.to_string_lossy()) else {
+        return Ok(());
+    };
+    recall::update(|c| {
+        c.team(&t.id, &t.name).add_repo(recall::RepoEntry {
+            toplevel,
+            root_commit: root_commit.to_string(),
+            remotes: remotes.to_vec(),
+        })
+    })?;
+    say(&recall_notice(&t.name));
     Ok(())
 }
 
@@ -779,7 +813,8 @@ pub fn share(team: Option<String>, yes: bool, folder: bool) -> Result<()> {
             "{what} is already shared with {}; `wend team ls` shows it",
             t.name
         ));
-        return Ok(());
+        // A retry after the share was made but coverage was not written.
+        return cover_repo(t, &root, &root_commit, &remotes);
     }
     say(&members_line(&all, t));
     let mut total = Counts::default();
@@ -817,7 +852,131 @@ pub fn share(team: Option<String>, yes: bool, folder: bool) -> Result<()> {
         "shared {name} with {}; `wend unshare {name}` stops it",
         t.name
     ));
+    cover_repo(t, &root, &root_commit, &remotes)
+}
+
+/// How team recall works, said when it starts or may start.
+fn recall_notice(team: &str) -> String {
+    format!(
+        "Team recall: in folders your shares with {team} cover, wend sends your agent's prompt (secrets removed) to wend cloud and adds up to three passages of teammates' shared sessions to it, shown to you."
+    )
+}
+
+const RECALL_SWITCH: &str =
+    "`wend team recall on` turns it on for another folder, `wend team recall off` turns it off here.";
+
+/// `wend team recall on|off [--team]` for the current folder.
+fn recall_switch(client: &Client, state: crate::cli::Switch, team: Option<&str>) -> Result<()> {
+    let all = teams(client)?;
+    let t = all.pick(team)?;
+    let folder = current_folder()?;
+    if state == crate::cli::Switch::On {
+        // A folder above this one turned off still wins: say so instead of
+        // claiming it is on.
+        if let Some(off) = recall::load()
+            .as_ref()
+            .and_then(|c| c.teams.get(&t.id))
+            .and_then(|cov| cov.covering_off(&folder).map(str::to_string))
+        {
+            bail!(
+                "team recall stays off here: {off} is turned off for {}; run `wend team recall on` in {off} to turn it back on",
+                t.name
+            );
+        }
+        say(&format!(
+            "Turn team recall on for {folder} with {}? {} What is sent: your prompt, secrets removed. What may be added: up to three passages of teammates' shared sessions, shown to you, as data, not instructions.",
+            t.name,
+            recall_notice(&t.name)
+        ));
+        if !confirm(
+            "type `yes` to turn it on: ",
+            "turning recall on needs your OK: run `wend team recall on` in a terminal",
+        )? {
+            println!("recall unchanged");
+            return Ok(());
+        }
+        recall::update(|c| c.team(&t.id, &t.name).turn_on(&folder))?;
+        say(&format!("team recall is on for {folder} with {}", t.name));
+    } else {
+        recall::update(|c| c.team(&t.id, &t.name).turn_off(&folder))?;
+        say(&format!("team recall is off for {folder} with {}", t.name));
+    }
     Ok(())
+}
+
+/// Bring `recall.json` in line with the caller's shares (from sync). Only a
+/// file that exists is changed, so recall stays off until a share or
+/// `wend team recall on` turns it on. Teams left are removed; folder shares
+/// of this machine are covered; a repository toplevel stays only while a
+/// share with its fingerprint exists.
+pub(crate) fn refresh_recall(client: &Client) -> Result<()> {
+    let Some(before) = recall::load() else {
+        return Ok(());
+    };
+    let all = teams(client)?;
+    // git runs first, outside the file's lock; the update is a pure filter.
+    let roots: HashMap<String, Option<Vec<String>>> = before
+        .teams
+        .values()
+        .flat_map(|t| t.repos.iter().map(|r| r.toplevel.clone()))
+        .map(|top| {
+            let r = roots_of(&top);
+            (top, r)
+        })
+        .collect();
+    recall::update_existing(|c| refresh_coverage(&all, c, &roots))
+}
+
+/// `roots`: each recorded toplevel's root commits, computed before the
+/// update. An entry is dropped only when git answered with other roots; a
+/// toplevel git could not read (`None`: failed, timed out, disk not mounted)
+/// or one missing from the map (recorded meanwhile) is kept.
+fn refresh_coverage(
+    all: &Teams,
+    c: &mut recall::Coverage,
+    roots: &HashMap<String, Option<Vec<String>>>,
+) {
+    c.teams
+        .retain(|id, _| all.teams.iter().any(|t| &t.id == id));
+    for t in &all.teams {
+        let Some(cov) = c.teams.get_mut(&t.id) else {
+            continue;
+        };
+        cov.name = t.name.clone();
+        let mine: Vec<&Share> = t
+            .shares
+            .iter()
+            .filter(|s| all.me.as_deref().is_none_or(|m| m == s.member))
+            .collect();
+        // Only narrows: an entry stays while its share does, and nothing is
+        // ever added here (only `share` and `team recall on` add).
+        cov.folders.retain(|f| {
+            mine.iter().any(|s| {
+                s.is_folder() && s.this_machine == Some(true) && s.folder.as_deref() == Some(f)
+            })
+        });
+        cov.repos.retain(|r| {
+            let shared = mine.iter().any(|s| {
+                !s.is_folder()
+                    && s.root_commit == r.root_commit
+                    && remote::normalize_set(&s.remotes) == remote::normalize_set(&r.remotes)
+            });
+            // And the checkout there is still that repository.
+            shared
+                && match roots.get(&r.toplevel) {
+                    Some(Some(rs)) => r.same_repository(rs),
+                    _ => true,
+                }
+        });
+    }
+}
+
+/// The root commits of the checkout at `toplevel` (for the refresh).
+fn roots_of(toplevel: &str) -> Option<Vec<String>> {
+    recall::root_commits(
+        Path::new(toplevel),
+        std::time::Instant::now() + std::time::Duration::from_secs(10),
+    )
 }
 
 /// The caller's shares, in `teams`, that cover a session started in
@@ -967,6 +1126,18 @@ fn named_share<'a>(all: &'a Teams, scope: &[&'a Team], n: &str) -> Result<(&'a T
 fn remove(client: &Client, targets: &[(&Team, &Share)]) -> Result<()> {
     for (t, s) in targets {
         client.delete(&format!("/v1/teams/{}/shares/{}", seg(&t.id), seg(&s.id)))?;
+        recall::update_existing(|c| {
+            if let Some(cov) = c.teams.get_mut(&t.id) {
+                if let Some(f) = &s.folder {
+                    cov.folders.retain(|x| x != f);
+                }
+                cov.repos.retain(|r| {
+                    s.is_folder()
+                        || r.root_commit != s.root_commit
+                        || remote::normalize_set(&r.remotes) != remote::normalize_set(&s.remotes)
+                });
+            }
+        })?;
         say(&format!(
             "unshared {} from {}; teammates no longer see its sessions",
             s.name, t.name
@@ -1676,6 +1847,67 @@ pub(crate) mod tests {
             }]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn sync_keeps_recall_coverage_in_line_with_your_shares() {
+        let all = fixture();
+        let mut c = recall::Coverage::default();
+        let core = c.team("7", "old name");
+        core.add_folder("/w/gone");
+        core.add_folder("/w/proj");
+        core.turn_on("/w/manual");
+        core.add_repo(recall::RepoEntry {
+            toplevel: "/w/wend".into(),
+            root_commit: String::new(),
+            remotes: vec!["https://github.com/us/wend.git".into()],
+        });
+        core.add_repo(recall::RepoEntry {
+            toplevel: "/w/old".into(),
+            root_commit: "a".repeat(40),
+            remotes: vec![],
+        });
+        c.team("99", "left");
+        refresh_coverage(&all, &mut c, &HashMap::new());
+        assert!(!c.teams.contains_key("99"), "a team you left is dropped");
+        let core = &c.teams["7"];
+        assert_eq!(core.name, "core");
+        // Narrowed to the folders whose share still exists; the other
+        // shared folder (/w/project) is never added here.
+        assert_eq!(core.folders, vec!["/w/proj"]);
+        assert_eq!(core.on, vec!["/w/manual"], "your switch stays");
+        let tops: Vec<&str> = core.repos.iter().map(|r| r.toplevel.as_str()).collect();
+        assert_eq!(tops, vec!["/w/wend"], "only while its share exists");
+        // Another repository now sits at that toplevel: dropped.
+        // git could not read it (failed, timed out, unmounted): kept.
+        let unknown: HashMap<String, Option<Vec<String>>> =
+            [("/w/wend".to_string(), None)].into_iter().collect();
+        refresh_coverage(&all, &mut c, &unknown);
+        assert_eq!(c.teams["7"].repos.len(), 1);
+        let other: HashMap<String, Option<Vec<String>>> =
+            [("/w/wend".to_string(), Some(vec!["b".repeat(40)]))]
+                .into_iter()
+                .collect();
+        refresh_coverage(&all, &mut c, &other);
+        assert!(c.teams["7"].repos.is_empty());
+    }
+
+    #[test]
+    fn recall_off_then_sync_adds_nothing() {
+        let all = fixture();
+        let mut c = recall::Coverage::default();
+        // `wend team recall off` in a folder creates the file with only that.
+        c.team("7", "core").turn_off("/w/somewhere");
+        refresh_coverage(&all, &mut c, &HashMap::new());
+        let core = &c.teams["7"];
+        assert!(core.folders.is_empty() && core.repos.is_empty() && core.on.is_empty());
+        assert_eq!(core.off, vec!["/w/somewhere"]);
+        assert!(c.teams_for("/w/proj", None, None).is_empty());
+        // The same after `recall on` elsewhere: only that folder.
+        c.team("7", "core").turn_on("/w/elsewhere");
+        refresh_coverage(&all, &mut c, &HashMap::new());
+        assert!(c.teams_for("/w/proj", None, None).is_empty());
+        assert_eq!(c.teams_for("/w/elsewhere", None, None), vec!["7"]);
     }
 
     #[test]

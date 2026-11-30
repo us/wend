@@ -96,6 +96,7 @@ fn message_node(obj: &Value, ty: &str, line_no: usize, body: (String, Vec<Block>
             .get("isCompactSummary")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        is_meta: obj.get("isMeta").and_then(Value::as_bool).unwrap_or(false),
         blocks,
         fts_text,
     })

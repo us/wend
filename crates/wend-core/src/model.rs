@@ -60,6 +60,10 @@ pub struct MessageRecord {
     pub cwd: Option<String>,
     pub is_sidechain: bool,
     pub is_compact_summary: bool,
+    /// Claude Code's `isMeta`: text the harness wrote into the user turn (skill
+    /// bodies, command output, notices), not something the user typed.
+    #[serde(default)]
+    pub is_meta: bool,
     pub blocks: Vec<Block>,
     pub fts_text: String,
 }

@@ -100,6 +100,17 @@ fn a_folder_share_previews_asks_and_sends_only_the_folder() {
     assert!(stdout.contains("includes sessions in:") && stdout.contains("/api (2)"));
     assert!(stdout.contains("1 older sessions cannot be covered (no recorded folder)"));
     assert!(stdout.contains("shared folder proj with core"), "{stdout}");
+    // The share turns team recall on there, and says how it works.
+    assert!(stdout.contains("Team recall: in folders your shares with core cover"));
+    let recall: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(home.join(".wend/recall.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        recall["teams"]["7"]["folders"][0]
+            .as_str()
+            .map(str::to_string),
+        wend_core::paths::normalize_cwd(&proj.to_string_lossy())
+    );
 
     let seen = seen.lock().unwrap();
     let create = seen
@@ -236,4 +247,69 @@ fn a_share_name_over_64_characters_is_refused_before_asking() {
         "{err}"
     );
     assert!(seen.lock().unwrap().is_empty(), "nothing was sent");
+}
+
+#[test]
+fn leaving_or_deleting_a_team_ends_its_recall_at_once() {
+    for args in [
+        &["team", "leave", "core"][..],
+        &["team", "delete", "core", "--yes"],
+    ] {
+        let (_tmp, home, proj) = dirs();
+        std::fs::create_dir_all(home.join(".wend")).unwrap();
+        let recall = home.join(".wend/recall.json");
+        std::fs::write(
+            &recall,
+            r#"{"teams":{"7":{"name":"core","folders":["/w/proj"]},"8":{"name":"ops","on":["/w/x"]}}}"#,
+        )
+        .unwrap();
+        let (server, _) = fake_server(vec![("GET /v1/teams", one_team())]);
+        let out = wend(&home, &proj, args, &server);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let left: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&recall).unwrap()).unwrap();
+        assert!(left["teams"].get("7").is_none(), "{args:?}: {left}");
+        assert!(left["teams"].get("8").is_some(), "other teams stay");
+    }
+}
+
+#[test]
+fn a_retry_of_an_existing_share_still_turns_recall_on() {
+    let (_tmp, home, proj) = dirs();
+    let (server, seen) = fake_server(vec![
+        ("GET /v1/teams", one_team()),
+        (
+            "POST /v1/teams/7/shares/preview",
+            r#"{"groups":[],"repositories":[],"no_folder":0,"already_shared":true}"#.into(),
+        ),
+    ]);
+    let out = wend(&home, &proj, &["share", "--folder", "--yes"], &server);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("is already shared with core"), "{stdout}");
+    let recall: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(home.join(".wend/recall.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        recall["teams"]["7"]["folders"][0]
+            .as_str()
+            .map(str::to_string),
+        wend_core::paths::normalize_cwd(&proj.to_string_lossy())
+    );
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.line.starts_with("POST /v1/teams/7/shares ")),
+        "no second share is created"
+    );
 }

@@ -4,6 +4,7 @@
 //! processes to read concurrently; within a process all access goes through the
 //! one connection (a CLI invocation does one job and exits).
 
+mod recall;
 pub mod schema;
 mod why;
 
@@ -347,8 +348,10 @@ impl Store {
             )?;
             for m in &s.messages {
                 let content_json = serde_json::to_string(&m.blocks).unwrap_or_default();
-                let is_meta =
-                    m.role.as_deref() == Some("user") && why::is_meta(&why::text_of(&m.blocks));
+                // The harness flag, or meta-looking text (rows without the flag).
+                let is_meta = m.is_meta
+                    || (m.role.as_deref() == Some("user")
+                        && why::is_meta(&why::text_of(&m.blocks)));
                 stmt.execute(params![
                     session_fk,
                     m.uuid,

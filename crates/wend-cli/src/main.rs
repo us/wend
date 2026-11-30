@@ -2,6 +2,7 @@
 
 mod cli;
 mod cloud;
+mod recall;
 mod render;
 mod sync;
 mod team;
@@ -547,6 +548,9 @@ fn run(args: Cli) -> Result<()> {
             local,
             json,
         } => why::run(&target, team, local, json),
+        Command::Hook {
+            kind: cli::HookKind::Prompt,
+        } => recall::hook_prompt(),
         Command::Team { action } => {
             use cli::TeamAction as T;
             let name = match &action {
@@ -555,8 +559,14 @@ fn run(args: Cli) -> Result<()> {
                 T::Accept { .. } => Some("wend team accept"),
                 T::Remove { .. } => Some("wend team remove"),
                 T::Delete { .. } => Some("wend team delete"),
-                // Leaving and listing never widen what is shared.
-                T::Leave { .. } | T::Ls { .. } => None,
+                // Turning recall on brings teammates' text into prompts.
+                T::Recall {
+                    state: cli::Switch::On,
+                    ..
+                } => Some("wend team recall on"),
+                // Leaving, listing and turning recall off never widen what
+                // is shared.
+                T::Leave { .. } | T::Ls { .. } | T::Recall { .. } => None,
             };
             if let Some(name) = name {
                 require_terminal(name)?;

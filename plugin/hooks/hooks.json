@@ -20,6 +20,17 @@
           }
         ]
       }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v wend >/dev/null 2>&1 || exit 0; wend hook prompt 2>/dev/null || exit 0",
+            "timeout": 1
+          }
+        ]
+      }
     ]
   }
 }

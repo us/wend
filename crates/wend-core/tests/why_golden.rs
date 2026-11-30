@@ -314,7 +314,8 @@ fn backfill_fills_a_v6_index_from_stored_rows_and_spans_go_with_the_session() {
     };
     assert_eq!(version(&db), 6, "opening only creates the table");
     assert_eq!(store.backfill_spans().unwrap(), 1);
-    assert_eq!(version(&db), 7);
+    // Spans (v7), then the isMeta pass (v8).
+    assert_eq!(version(&db), 8);
     assert_eq!(store.backfill_spans().unwrap(), 0, "once");
     let hits = store
         .why(&q, &SearchFilters::default(), &|_| false)

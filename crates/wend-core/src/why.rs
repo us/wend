@@ -98,10 +98,16 @@ pub fn relative_file(file: &str, project: Option<&str>) -> String {
 }
 
 /// User text that is not a real request: `<...>` wrappers (command output,
-/// reminders) and Claude Code's `Caveat:` preambles.
+/// reminders), Claude Code's `Caveat:` preambles, skill bodies and system
+/// notifications the harness writes into the user turn. Rows parsed with
+/// Claude Code's `isMeta` flag are marked by the flag too; this catches the
+/// known kinds in rows indexed before the flag was read.
 pub fn is_meta_text(text: &str) -> bool {
     let t = text.trim();
-    (t.starts_with('<') && t.ends_with('>')) || t.starts_with("Caveat:")
+    (t.starts_with('<') && t.ends_with('>'))
+        || t.starts_with("Caveat:")
+        || t.starts_with("Base directory for this skill:")
+        || t.starts_with("[SYSTEM NOTIFICATION")
 }
 
 /// The text blocks of a message, joined by newlines and trimmed.

@@ -47,6 +47,7 @@ fn widening_commands_refuse_without_a_terminal() {
         &["team", "delete", "core", "--yes"],
         &["offload", "--older-than", "30", "--yes"],
         &["login", "--enroll", "tok", "--server", "http://127.0.0.1:9"],
+        &["team", "recall", "on", "--team", "core"],
         &["resume", ID, "--team", "core", "--yes"],
     ];
     for args in guarded {
@@ -172,6 +173,7 @@ fn narrowing_and_reading_commands_still_run_without_a_terminal() {
     let home = tempfile::tempdir().unwrap();
     for args in [
         &["team", "leave", "core"][..],
+        &["team", "recall", "off", "--team", "core"],
         &["team", "ls"],
         &["unshare", "x", "--team", "core"],
         &["offload", "--older-than", "30", "--dry-run"],
@@ -197,6 +199,8 @@ fn the_plugin_pre_approves_only_read_only_wend_commands() {
         "wend search --local *",
         "wend why *",
         "wend team ls*",
+        // Exactly this: a background sync of sources already consented.
+        "wend sync --background",
     ];
     // A skill that may also run an interpreter could pass what it reads to
     // code, so it may only read this machine's own index.
