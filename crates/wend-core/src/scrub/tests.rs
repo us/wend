@@ -590,3 +590,122 @@ fn opencode_string_content_patches_and_nested_sources() {
         );
     }
 }
+
+#[test]
+fn secret_ranges_cover_what_text_would_redact() {
+    let secret = format!("ghp_{}", "aB3dE5fG7hJ9kL2mN4pQ6rS8tU0vW1xY2zA4");
+    let line = format!("let token = \"{secret}\";");
+    let ranges = super::secret_ranges(&line);
+    assert!(!ranges.is_empty());
+    let start = line.find(&secret).unwrap();
+    assert!(ranges
+        .iter()
+        .any(|&(a, b)| a <= start && b >= start + secret.len()));
+    assert!(super::secret_ranges("let total = a + b;").is_empty());
+    assert!(super::is_sensitive_path("/w/p/.env.local"));
+    assert!(!super::is_sensitive_path("/w/p/src/main.rs"));
+}
+
+/// `text(s)` with every `[REDACTED:<rule>]` marker cut out: the literal
+/// pieces it kept, empty pieces dropped.
+fn kept_pieces(redacted: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = redacted;
+    while let Some(i) = rest.find("[REDACTED:") {
+        out.push(rest[..i].to_string());
+        let close = rest[i..].find(']').expect("a marker is closed") + i;
+        rest = &rest[close + 1..];
+    }
+    out.push(rest.to_string());
+    out.retain(|p| !p.is_empty());
+    out
+}
+
+/// The parts of `s` outside every `secret_ranges` range, empty ones dropped.
+/// Slicing panics if a range splits a character.
+fn outside_ranges(s: &str) -> Vec<String> {
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in secret_ranges(s) {
+        match merged.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    let mut out = Vec::new();
+    let mut pos = 0;
+    for (a, b) in merged {
+        out.push(s[pos..a].to_string());
+        pos = b;
+    }
+    out.push(s[pos..].to_string());
+    out.retain(|p| !p.is_empty());
+    out
+}
+
+/// `wend why` drops every hunk line that intersects a `secret_ranges` range,
+/// so the ranges must be exactly what `text` redacts: every redacted byte
+/// inside a range, every byte outside the ranges kept as is.
+#[test]
+fn secret_ranges_are_exactly_what_text_redacts() {
+    use base64::Engine as _;
+    let n = noise;
+    let ghp = format!("ghp_{}", n(36, 101));
+    let pem = format!(
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEow{}\n{}\n{}==\n-----END RSA PRIVATE KEY-----",
+        n(58, 102),
+        n(64, 103),
+        n(40, 104)
+    );
+    let open_pem = format!(
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA{}\n{}",
+        n(40, 105),
+        n(64, 106)
+    );
+    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("token={ghp}"));
+    let file = format!(
+        "use std::env;\n\
+         // şifre: {ghp} (ünicode around it)\n\
+         const AWS: &str = \"AKIAQ7XJ2LMN4PRS6TVW\";\n\
+         let db = \"postgres://admin:hunter2pass@db.example.com:5432/app\";\n\
+         let pair = [\"sk_live_{}\", \"xoxb-1234567890-1234567890123-{}\"];\n\
+         {pem}\n\
+         fn main() {{ println!(\"no secret here, just code\"); }}\n\
+         let jwt = \"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N\";\n\
+         let blob = \"{encoded}\";\n\
+         api_key = \"{}\"\n\
+         {open_pem}\n",
+        n(32, 107),
+        n(24, 108),
+        n(40, 109),
+    );
+    let mut samples = vec![
+        file.clone(),
+        pem.clone(),
+        open_pem.clone(),
+        format!("x{ghp}y"),
+        format!("{ghp}{ghp}"),
+        format!("é{ghp}é"),
+        "let total = a + b; // nothing to see".to_string(),
+        String::new(),
+    ];
+    samples.extend(file.lines().map(str::to_string));
+    let mut redactions = 0;
+    for s in &samples {
+        let (redacted, hits) = text(s);
+        assert_eq!(kept_pieces(&redacted), outside_ranges(s), "sample: {s:?}");
+        redactions += hits.len();
+    }
+    assert!(
+        redactions >= 20,
+        "the corpus must exercise the rules: {redactions}"
+    );
+    // The multi-line key is one range across its lines.
+    let in_file = file.find("-----BEGIN RSA").unwrap();
+    let key_end = in_file + pem.len();
+    assert!(
+        secret_ranges(&file).iter().any(|&(a, b)| a
+            <= in_file + "-----BEGIN RSA PRIVATE KEY-----\n".len()
+            && b >= key_end - "\n-----END RSA PRIVATE KEY-----".len()),
+        "the key body is covered"
+    );
+}

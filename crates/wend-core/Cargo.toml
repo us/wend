@@ -22,6 +22,8 @@ tracing.workspace = true
 regex = "1"
 aho-corasick = "1"
 base64 = "0.22"
+# Edit-span line hashes (`why`); already in the workspace via wend-cli.
+sha2 = "0.10"
 # Codex compresses older rollouts to `.jsonl.zst`.
 zstd = "0.13"
 

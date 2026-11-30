@@ -6,6 +6,7 @@ mod render;
 mod sync;
 mod team;
 mod update;
+mod why;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -72,6 +73,13 @@ fn run(args: Cli) -> Result<()> {
                 "indexed {} session(s) — {} unchanged, {} files seen, {} bad lines skipped",
                 stats.indexed, stats.skipped_unchanged, stats.files_seen, stats.parse_skipped_lines
             );
+            // Edit spans for sessions indexed before `why` existed; once.
+            let filled = store
+                .backfill_spans()
+                .context("filling edit spans for why")?;
+            if filled > 0 {
+                tracing::info!(sessions = filled, "edit spans filled");
+            }
             if opencode_db.is_none() {
                 tracing::info!(
                     "opencode not found — skipping (no ~/.local/share/opencode/opencode.db)"
@@ -533,6 +541,12 @@ fn run(args: Cli) -> Result<()> {
             cloud::login(enroll, server, device_name)
         }
         Command::Logout => cloud::logout(),
+        Command::Why {
+            target,
+            team,
+            local,
+            json,
+        } => why::run(&target, team, local, json),
         Command::Team { action } => {
             use cli::TeamAction as T;
             let name = match &action {

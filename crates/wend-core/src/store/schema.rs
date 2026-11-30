@@ -5,7 +5,22 @@
 use rusqlite::Connection;
 
 /// Current schema version (stored in `PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
+
+/// The last version `migrate` stamps on an existing index. v7 is stamped by
+/// `Store::backfill_spans` once it has filled `edit_spans`.
+const MIGRATED_VERSION: i64 = 6;
+
+/// v7: edit spans (`why`) and `messages.is_meta`. Opening an index only
+/// creates the objects; `Store::backfill_spans` fills them and stamps v7.
+const SCHEMA_V7: &str = r"
+CREATE TABLE IF NOT EXISTS edit_spans(
+  session_fk INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  line_no INTEGER NOT NULL, file TEXT NOT NULL, hash INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_edit_spans_hash ON edit_spans(hash);
+CREATE INDEX IF NOT EXISTS idx_edit_spans_session ON edit_spans(session_fk);
+CREATE INDEX IF NOT EXISTS idx_messages_session_line ON messages(session_fk, line_no);
+";
 
 /// v2: session-level embedding vectors (superseded by chunk-level in v3).
 const SCHEMA_V2: &str = r#"
@@ -226,10 +241,47 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if version < 6 {
         conn.execute_batch(SCHEMA_V6)?;
     }
+    if version < MIGRATED_VERSION {
+        conn.pragma_update(None, "user_version", MIGRATED_VERSION)?;
+    }
+    // A current index takes no write lock on open.
     if version < SCHEMA_VERSION {
+        create_v7(conn)?;
+    }
+    // A new index has no sessions to fill.
+    if version == 0 {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     Ok(())
+}
+
+/// Create the v7 objects (no data) inside `BEGIN IMMEDIATE`, re-reading the
+/// version there, so two openers never both run the `ALTER`.
+fn create_v7(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let created = (|| {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version >= SCHEMA_VERSION {
+            return Ok(());
+        }
+        conn.execute_batch(SCHEMA_V7)?;
+        let has_meta: bool = conn.query_row(
+            "SELECT count(*) > 0 FROM pragma_table_info('messages') WHERE name='is_meta'",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_meta {
+            conn.execute_batch("ALTER TABLE messages ADD COLUMN is_meta INTEGER")?;
+        }
+        Ok(())
+    })();
+    match created {
+        Ok(()) => conn.execute_batch("COMMIT"),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -352,7 +404,56 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, SCHEMA_VERSION);
+        // An existing index stops at v6; `backfill_spans` stamps v7.
+        assert_eq!(v, MIGRATED_VERSION);
+    }
+
+    /// Opening a v6 index creates the v7 objects, empty, and leaves the
+    /// version for `Store::backfill_spans` to stamp; a second open is a no-op.
+    #[test]
+    fn v7_creates_spans_table_without_stamping() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn.execute_batch(
+            "DROP TABLE edit_spans; DROP INDEX idx_messages_session_line;
+             ALTER TABLE messages DROP COLUMN is_meta; PRAGMA user_version=6;",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        let (v, spans, meta): (i64, i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT user_version FROM pragma_user_version),
+                        (SELECT count(*) FROM sqlite_master WHERE name='edit_spans'),
+                        (SELECT count(*) FROM pragma_table_info('messages') WHERE name='is_meta')",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((v, spans, meta), (6, 1, 1));
+        let line_index: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name='idx_messages_session_line'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(line_index, 1, "why's per-span message lookup is indexed");
+    }
+
+    /// Opening a current index must not take the write lock: a reader opens
+    /// while another connection holds a write transaction.
+    #[test]
+    fn opening_a_current_index_takes_no_write_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        let writer = Connection::open(&path).unwrap();
+        migrate(&writer).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let reader = Connection::open(&path).unwrap();
+        reader.busy_timeout(std::time::Duration::ZERO).unwrap();
+        migrate(&reader).expect("no write lock needed at v7");
+        writer.execute_batch("COMMIT").unwrap();
     }
 
     /// v6 relabels pre-multi-source rows (`top_level`) as `claude` without

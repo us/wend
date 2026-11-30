@@ -149,6 +149,39 @@ Short session-id prefixes work everywhere (`wend show f8bd399d`); ambiguous
 prefixes list the candidates. Results are tagged by source
 (`[claude|…]`, `[codex|…]`, `[opencode|…]`).
 
+## Why is this line here?
+
+```bash
+wend why src/store/mod.rs:212           # the session that wrote that committed line
+wend why src/store/mod.rs:212 --json    # the same, machine-readable (for the skill)
+wend why src/store/mod.rs:212 --local   # only this machine's index
+wend why src/store/mod.rs:212 --team core   # only that team's shared sessions
+```
+Run it inside the repository. `git blame` finds the commit, and wend hashes
+the lines that commit added around the target (at most 200). Sent are those
+64-bit hashes, hashes of the file's path inside the repository and of the
+checkout's folder, the commit time, and the repository's fingerprint as sync
+already uploads it (root commit and every remote, local mirror paths
+included), so a teammate's session of the same repository counts; never code
+or file names. A session whose folder was reached through a symlink (macOS
+`/tmp` is `/private/tmp`) is matched by the fingerprint only. They are matched against the edits Claude Code made
+(`Edit` and `Write` calls): in the local index, in your wend cloud and in
+every team you are in, when you are logged in. The answer is the session that
+wrote the line, the message that asked for it and what the agent said just
+before, or "no session you can see in wend wrote this line" with blame's
+author and date. Lines that look like secrets are never hashed; when the
+target line is one of them, `wend why` sends nothing and says so. Codex and
+opencode edits are not traced yet.
+
+The **`wend-why`** skill answers "why is this like this / why did we choose X"
+with `wend why` and `wend search`, citing each session. Codex and opencode read
+the same file as a native skill; link it once:
+
+```bash
+ln -s ~/coding/wend/plugin/skills/wend-why ~/.agents/skills/wend-why             # Codex
+ln -s ~/coding/wend/plugin/skills/wend-why ~/.config/opencode/skills/wend-why    # opencode
+```
+
 ## Use it from inside Claude Code (plugin)
 
 ```bash
@@ -158,6 +191,7 @@ claude plugin install wend@wend
 This adds:
 - a **`find`** skill that auto-fires on natural language ("where was that chat
   about X?", "recover the compacted history", "nerede konuşmuştuk") and calls `wend`,
+- a **`wend-why`** skill for "why is this like this" questions (see above),
 - a **`/wend:search`** command,
 - a **SessionStart hook** that keeps the index fresh in the background.
 

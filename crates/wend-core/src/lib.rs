@@ -20,6 +20,7 @@ pub mod scrub;
 pub mod search;
 pub mod store;
 pub mod topology;
+pub mod why;
 
 pub use error::{Error, Result};
 

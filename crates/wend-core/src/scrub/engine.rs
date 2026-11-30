@@ -301,7 +301,7 @@ impl Engine {
 
     /// Byte ranges to redact in `text`, with the rule that found each one.
     /// `deep` enables the base64-decode and high-entropy checks.
-    fn find(&self, text: &str, deep: bool) -> Vec<(usize, usize, usize)> {
+    pub(crate) fn find(&self, text: &str, deep: bool) -> Vec<(usize, usize, usize)> {
         let bytes = text.as_bytes();
         let mut candidates: BTreeSet<usize> = self.always.iter().copied().collect();
         for m in self.ac.find_overlapping_iter(bytes) {
