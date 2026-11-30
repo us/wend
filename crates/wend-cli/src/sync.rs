@@ -24,8 +24,9 @@ use crate::cloud::{json_or_error, write_private, Client, ServerError};
 
 /// The server refuses bigger uploads.
 const MAX_UPLOAD: usize = 64 << 20;
-/// The server refuses transcripts that decompress to more than this.
-const MAX_TRANSCRIPT: i64 = 1 << 30;
+/// The server refuses (413) transcripts that decompress to more than this.
+/// Keep equal to the server cap.
+const MAX_TRANSCRIPT: i64 = 512 << 20;
 /// Raw bytes scrubbed in parallel before uploading (bounds memory: each file
 /// is held about three times while it is prepared).
 const BATCH_BYTES: i64 = 512 << 20;
@@ -1016,6 +1017,8 @@ struct Summary {
     dropped: usize,
     /// Lines left out because a fork inherited them.
     blanked: usize,
+    /// Uploaded sessions the cloud could not index (`parse_state` failed).
+    unindexed: usize,
     /// Sources with work that this device never consented to.
     waiting: BTreeMap<&'static str, usize>,
     warnings: Vec<String>,
@@ -1061,6 +1064,12 @@ impl Summary {
             out.push(format!(
                 "{} lines inherited from teammates' sessions left out",
                 self.blanked
+            ));
+        }
+        if self.unindexed > 0 {
+            out.push(format!(
+                "{} uploaded sessions could not be indexed by the cloud",
+                self.unindexed
             ));
         }
         if self.gz_skipped > 0 {
@@ -1163,7 +1172,16 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
     let inh = load_inherited(&manifest, dry_run)?;
     let mut consent = load_consent(client);
 
-    let mut s = Summary::default();
+    let mut s = Summary {
+        unindexed: manifest
+            .files
+            .iter()
+            .filter(|f| f.parse_state == "failed")
+            .count(),
+        ..Default::default()
+    };
+    let too_big_log = state_path("too-big.json")?;
+    let mut too_big = TooBig::load(&too_big_log);
     let (files, gz) = gather_files(&config::projects_dir()?, &config::codex_sessions_dir()?)?;
     s.gz_skipped = gz;
     let mut work = classify(files, &known, &tombstoned, &offloaded, &mut s);
@@ -1215,12 +1233,13 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
         work = kept;
     }
 
-    let (work, oversized): (Vec<Candidate>, Vec<Candidate>) =
-        work.into_iter().partition(|c| c.size <= MAX_TRANSCRIPT);
+    // Too large for the cloud: by size before reading, or found so before
+    // with this very size and mtime (never scrubbed and sent again).
+    let (work, oversized): (Vec<Candidate>, Vec<Candidate>) = work
+        .into_iter()
+        .partition(|c| c.size <= MAX_TRANSCRIPT && !too_big.holds(c));
     for c in &oversized {
-        s.too_big += 1;
-        s.warnings
-            .push(format!("{} is over 1 GB; not uploaded", c.key));
+        too_large(&mut s, &mut too_big, c);
     }
     // Rows still missing a folder that this run will not prepare (the file
     // is gone, offloaded, on another machine, or held back) are marked
@@ -1286,10 +1305,59 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
                 }
                 continue;
             }
-            upload_one(client, &known, p, &mut s)?;
+            upload_one(client, &known, p, &mut s, &mut too_big)?;
         }
     }
+    if !dry_run {
+        too_big.save(&too_big_log)?;
+    }
     Ok(s)
+}
+
+/// Transcripts the cloud is known to refuse as too large, with the size and
+/// mtime they had then (`too-big.json`). While those are unchanged the file
+/// is not read, scrubbed or sent again; any write to it tries once more.
+#[derive(Default, Serialize, Deserialize)]
+struct TooBig {
+    files: BTreeMap<String, (i64, i64)>,
+    #[serde(skip)]
+    changed: bool,
+}
+
+impl TooBig {
+    fn load(path: &Path) -> TooBig {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn holds(&self, c: &Candidate) -> bool {
+        self.files.get(&c.key) == Some(&(c.mtime, c.size))
+    }
+
+    fn record(&mut self, c: &Candidate) {
+        if !self.holds(c) {
+            self.files.insert(c.key.clone(), (c.mtime, c.size));
+            self.changed = true;
+        }
+    }
+
+    fn save(&self, path: &Path) -> Result<()> {
+        if self.changed {
+            write_private(path, serde_json::to_string(self)?.as_bytes())?;
+        }
+        Ok(())
+    }
+}
+
+/// One transcript too large for the cloud: counted apart from failures (it
+/// never makes sync fail), said once per run, and remembered.
+fn too_large(s: &mut Summary, too_big: &mut TooBig, c: &Candidate) {
+    s.too_big += 1;
+    s.warnings
+        .push(format!("{} is too large for the cloud", c.key));
+    too_big.record(c);
 }
 
 fn confirm_sources(pending: &BTreeMap<Kind, usize>) -> Result<bool> {
@@ -1311,7 +1379,13 @@ fn confirm_sources(pending: &BTreeMap<Kind, usize>) -> Result<bool> {
     Ok(answer.trim() == "yes")
 }
 
-fn upload_one(client: &Client, known: &Known, p: Prepared, s: &mut Summary) -> Result<()> {
+fn upload_one(
+    client: &Client,
+    known: &Known,
+    p: Prepared,
+    s: &mut Summary,
+    too_big: &mut TooBig,
+) -> Result<()> {
     let key = p.candidate.key.clone();
     if known
         .get(key.as_str())
@@ -1328,12 +1402,8 @@ fn upload_one(client: &Client, known: &Known, p: Prepared, s: &mut Summary) -> R
             Err(e) => return Err(e),
         }
     }
-    if p.compressed.len() > MAX_UPLOAD {
-        s.too_big += 1;
-        s.warnings.push(format!(
-            "{key} is too large to upload ({} MB compressed)",
-            p.compressed.len() >> 20
-        ));
+    if p.compressed.len() > MAX_UPLOAD || p.raw_len as i64 > MAX_TRANSCRIPT {
+        too_large(s, too_big, &p.candidate);
         return Ok(());
     }
     match client.upload(&key, &p) {
@@ -1343,6 +1413,8 @@ fn upload_one(client: &Client, known: &Known, p: Prepared, s: &mut Summary) -> R
             s.bytes_sent += p.compressed.len();
         }
         Err(e) if server_status(&e) == Some(409) => s.deleted_in_cloud += 1,
+        // The server's cap: too large, not a failure.
+        Err(e) if server_status(&e) == Some(413) => too_large(s, too_big, &p.candidate),
         // One bad file must not block every file after it; stop only on auth
         // or transport trouble.
         Err(e) if server_status(&e).is_some_and(|st| st != 401) => {
@@ -2924,6 +2996,76 @@ mod tests {
             classify(vec![c], &known, &HashSet::new(), &HashSet::new(), &mut s).len(),
             1
         );
+    }
+
+    #[test]
+    fn a_too_large_transcript_is_skipped_until_it_changes_and_never_offloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, mut e) = old_transcript(dir.path(), "big.jsonl");
+        let meta = std::fs::metadata(&path).unwrap();
+        let c = Candidate {
+            mtime: mtime_ns(&meta),
+            size: meta.len() as i64,
+            ..cand(&path.to_string_lossy(), Kind::Claude)
+        };
+        let mut tb = TooBig::default();
+        let mut s = Summary::default();
+        too_large(&mut s, &mut tb, &c);
+        assert_eq!(s.too_big, 1);
+        assert_eq!(
+            s.warnings,
+            vec![format!("{} is too large for the cloud", c.key)]
+        );
+        assert!(tb.holds(&c));
+        let log = dir.path().join("too-big.json");
+        tb.save(&log).unwrap();
+        let tb = TooBig::load(&log);
+        assert!(tb.holds(&c), "kept across runs");
+        assert!(
+            !tb.holds(&Candidate {
+                size: c.size + 1,
+                ..cand(&c.key, Kind::Claude)
+            }),
+            "a changed file is tried again"
+        );
+        // Never offloaded: with no cloud row, or a row of an older, smaller
+        // version, offload plans nothing for it.
+        let none: Known = HashMap::new();
+        let plan = plan_offload(
+            vec![(path.clone(), Kind::Claude)],
+            &none,
+            &Inherited::default(),
+            now_ns(),
+            7,
+        );
+        assert!(plan.items.is_empty() && plan.reupload.is_empty());
+        e.size -= 1;
+        let known: Known = [(e.original_path.as_str(), &e)].into_iter().collect();
+        let plan = plan_offload(
+            vec![(path, Kind::Claude)],
+            &known,
+            &Inherited::default(),
+            now_ns(),
+            7,
+        );
+        assert!(plan.items.is_empty() && plan.reupload.is_empty());
+    }
+
+    #[test]
+    fn the_summary_says_too_large_and_unindexed() {
+        let s = Summary {
+            too_big: 2,
+            failed: 0,
+            unindexed: 3,
+            ..Default::default()
+        };
+        let lines = s.lines(false, 0.0).join("\n");
+        assert!(lines.contains("2 too large, 0 unreadable"), "{lines}");
+        assert!(lines.contains("3 uploaded sessions could not be indexed by the cloud"));
+        assert!(!Summary::default()
+            .lines(false, 0.0)
+            .join("\n")
+            .contains("could not be indexed"));
     }
 
     #[test]
