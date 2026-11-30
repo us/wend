@@ -314,7 +314,8 @@ fn backfill_fills_a_v6_index_from_stored_rows_and_spans_go_with_the_session() {
     };
     assert_eq!(version(&db), 6, "opening only creates the table");
     assert_eq!(store.backfill_spans().unwrap(), 1);
-    assert_eq!(version(&db), 7);
+    // Spans (v7), then the isMeta pass (v8).
+    assert_eq!(version(&db), 8);
     assert_eq!(store.backfill_spans().unwrap(), 0, "once");
     let hits = store
         .why(&q, &SearchFilters::default(), &|_| false)
@@ -385,4 +386,131 @@ fn the_backfill_runs_in_steps_and_stamps_v7_only_at_the_end() {
         })
         .unwrap();
     assert_eq!(hits.len(), 3);
+}
+
+fn user_version(db: &Path) -> i64 {
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Claude Code marks harness-written user turns with `isMeta`. The parser
+/// reads the flag at index time; indexes built before that get it set in
+/// place, once: the session keeps its row id, so its chunks and their
+/// vectors (the paid embedding index) survive.
+#[test]
+fn the_is_meta_backfill_marks_rows_in_place_and_keeps_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join("projects");
+    let sid = "cccc3333-0000-4000-8000-000000000003";
+    // A notice the text heuristic does not know, flagged only by `isMeta`.
+    let mut notice = user(sid, 2, json!("Coordinator notice: brokers rebalanced"));
+    notice["isMeta"] = json!(true);
+    write_session(
+        &projects,
+        sid,
+        &[
+            user(sid, 1, json!("we picked kraft brokers for ingest")),
+            notice,
+        ],
+    );
+    let db = dir.path().join("index.db");
+    let mut store = Store::open(&db).unwrap();
+    index_all(&mut store, &projects, false).unwrap();
+    let raw = || rusqlite::Connection::open(&db).unwrap();
+    let state = || -> (i64, i64, i64, i64, i64) {
+        raw()
+            .query_row(
+                "SELECT (SELECT is_meta FROM messages WHERE line_no=1),
+                        (SELECT is_meta FROM messages WHERE line_no=2),
+                        (SELECT count(*) FROM chunks), (SELECT count(*) FROM chunk_vectors),
+                        (SELECT user_version FROM pragma_user_version)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(state().0, 0, "prose");
+    assert_eq!(state().1, 1, "the parser reads the flag at index time");
+    // As an index from before the flag was read, with an embedded chunk.
+    let pk: i64 = raw()
+        .query_row("SELECT id FROM sessions", [], |r| r.get(0))
+        .unwrap();
+    raw()
+        .execute_batch(&format!(
+            "UPDATE messages SET is_meta=0;
+             PRAGMA user_version=7;
+             INSERT INTO chunks(id, session_fk, ordinal, text) VALUES (1, {pk}, 0, 'chunk');
+             INSERT INTO chunk_vectors(chunk_fk, dim, dtype, vec, model, built_at)
+               VALUES (1, 1, 'f32', x'00000000', 'm', 1);"
+        ))
+        .unwrap();
+    assert_eq!(
+        store.backfill_spans().unwrap(),
+        0,
+        "spans were already there"
+    );
+    assert_eq!(
+        state(),
+        (0, 1, 1, 1, 8),
+        "flag set, chunk and vector kept, v8"
+    );
+    let same_pk: i64 = raw()
+        .query_row("SELECT id FROM sessions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(same_pk, pk);
+    // Once: a second run changes nothing.
+    raw()
+        .execute("UPDATE messages SET is_meta=0 WHERE line_no=2", [])
+        .unwrap();
+    store.backfill_spans().unwrap();
+    assert_eq!(state().1, 0, "v8 does not run it again");
+}
+
+/// A new index is stamped v7, which the previous release (schema v7)
+/// still opens; only the CLI's `backfill_meta` moves it to v8.
+#[test]
+fn a_new_index_stays_readable_by_the_previous_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("index.db");
+    let mut store = Store::open(&db).unwrap();
+    const PREVIOUS_SCHEMA: i64 = 7;
+    assert!(
+        user_version(&db) <= PREVIOUS_SCHEMA,
+        "{}",
+        user_version(&db)
+    );
+    // Reopening (a server never runs `backfill_meta`) keeps it there.
+    drop(Store::open(&db).unwrap());
+    assert_eq!(user_version(&db), 7);
+    store.backfill_spans().unwrap();
+    assert_eq!(user_version(&db), 8, "the CLI's backfill moves it on");
+}
+
+/// A transcript path that cannot be read (here a directory: every read
+/// fails with the same error) ends that file's scan instead of looping.
+#[test]
+fn an_unreadable_transcript_never_hangs_the_meta_backfill() {
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join("projects");
+    let sid = "dddd4444-0000-4000-8000-000000000004";
+    let file = write_session(&projects, sid, &[user(sid, 1, json!("hello there"))]);
+    let db = dir.path().join("index.db");
+    let mut store = Store::open(&db).unwrap();
+    index_all(&mut store, &projects, false).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("PRAGMA user_version=7;")
+        .unwrap();
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(store.backfill_spans().map(|_| ()));
+    });
+    wait.recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the backfill must finish, not loop on a read error")
+        .unwrap();
+    assert_eq!(user_version(&db), 8);
 }
