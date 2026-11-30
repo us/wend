@@ -275,14 +275,11 @@ fn install_to(latest: &Release, current: &str, exe: &Path) -> anyhow::Result<()>
         }
         std::fs::rename(&alt, &fresh).map_err(|e| failed(format!("wend update: {e}")))?;
     }
-    let reported = Command::new(&fresh)
-        .arg("--version")
-        .output()
-        .map_err(|e| {
-            failed(format!(
-                "wend update: the downloaded binary does not run: {e}"
-            ))
-        })?;
+    let reported = output_of(Command::new(&fresh).arg("--version")).map_err(|e| {
+        failed(format!(
+            "wend update: the downloaded binary does not run: {e}"
+        ))
+    })?;
     let reported = String::from_utf8_lossy(&reported.stdout).trim().to_string();
     if reported != format!("wend {}", latest.version) {
         return Err(failed(format!(
@@ -300,6 +297,23 @@ fn install_to(latest: &Release, current: &str, exe: &Path) -> anyhow::Result<()>
         exe.display()
     )?;
     Ok(())
+}
+
+/// Run a binary written moments ago and collect its output. On Linux a
+/// child forked elsewhere in this process (a parallel thread spawning
+/// anything) can still hold the write descriptor of that file until it
+/// execs, and the exec fails with ETXTBSY: retried a few times, briefly.
+fn output_of(cmd: &mut Command) -> std::io::Result<std::process::Output> {
+    let mut tries = 0;
+    loop {
+        match cmd.output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            other => return other,
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -459,9 +473,7 @@ mod tests {
             checksum_url: None,
         };
         install_to(&latest, "0.0.0", &exe).expect("install");
-        let out = std::process::Command::new(&exe)
-            .arg("--version")
-            .output()
+        let out = super::output_of(std::process::Command::new(&exe).arg("--version"))
             .expect("run the swapped binary");
         assert_eq!(
             String::from_utf8_lossy(&out.stdout).trim(),
