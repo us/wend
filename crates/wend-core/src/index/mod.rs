@@ -168,14 +168,67 @@ pub fn discover_top_level(projects_dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// Subagent transcripts: `projects_dir/<encoded>/<session>/subagents/**/agent-*.jsonl`.
+/// Returns the files and how many compressed (`.jsonl.gz`) ones were skipped.
+pub fn discover_subagents(projects_dir: &Path) -> Result<(Vec<PathBuf>, usize)> {
+    let mut out = Vec::new();
+    let mut gz = 0;
+    let mut stack: Vec<PathBuf> = Vec::new();
+    for project in std::fs::read_dir(projects_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        for session in std::fs::read_dir(project.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let sub = session.path().join("subagents");
+            if sub.is_dir() {
+                stack.push(sub);
+            }
+        }
+    }
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                stack.push(path);
+            } else if kind.is_file() && name.starts_with("agent-") {
+                if name.ends_with(".jsonl") {
+                    out.push(path);
+                } else if name.ends_with(".jsonl.gz") {
+                    gz += 1;
+                }
+            }
+        }
+    }
+    out.sort();
+    Ok((out, gz))
+}
+
 /// Index all top-level sessions under `projects_dir` into `store`.
+pub fn index_all(store: &mut Store, projects_dir: &Path, incremental: bool) -> Result<IndexStats> {
+    index_files(store, discover_top_level(projects_dir)?, incremental)
+}
+
+/// Index Claude Code transcript files (session id = file stem, project
+/// fallback = parent folder name).
 ///
 /// Parsing + assembly run in parallel (`rayon`); the SQLite writes are serial
 /// through the single connection.
-pub fn index_all(store: &mut Store, projects_dir: &Path, incremental: bool) -> Result<IndexStats> {
+pub fn index_files(
+    store: &mut Store,
+    paths: Vec<PathBuf>,
+    incremental: bool,
+) -> Result<IndexStats> {
     use rayon::prelude::*;
 
-    let paths = discover_top_level(projects_dir)?;
     let mut stats = IndexStats {
         files_seen: paths.len(),
         ..IndexStats::default()
@@ -184,7 +237,10 @@ pub fn index_all(store: &mut Store, projects_dir: &Path, incremental: bool) -> R
     // Serial pass: stat each file and drop unchanged ones (incremental).
     let mut worklist: Vec<(PathBuf, String, FileStat)> = Vec::new();
     for path in paths {
-        let meta = std::fs::metadata(&path)?;
+        // A file removed since discovery (subagents churn) is skipped, not fatal.
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
         let stat = FileStat {
             mtime_ns: mtime_ns(&meta),
             size: meta.len() as i64,
@@ -201,33 +257,36 @@ pub fn index_all(store: &mut Store, projects_dir: &Path, incremental: bool) -> R
         worklist.push((path, file_path, stat));
     }
 
-    // Parallel pass: parse + assemble (no DB access here).
-    let assembled: Vec<Result<(AssembledSession, usize)>> = worklist
-        .into_par_iter()
-        .map(|(path, file_path, stat)| {
-            let parsed = parse_file(&path)?;
-            let skipped = parsed.skipped_count();
-            let session_id = path
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let fallback_name = path
-                .parent()
-                .and_then(|p| p.file_name())
-                .map(|s| s.to_string_lossy().into_owned());
-            Ok((
-                assemble(parsed, file_path, session_id, stat, fallback_name),
-                skipped,
-            ))
-        })
-        .collect();
-
-    // Serial pass: write into the store.
-    for result in assembled {
-        let (session, skipped) = result?;
-        stats.parse_skipped_lines += skipped;
-        store.replace_session(&session)?;
-        stats.indexed += 1;
+    // Parallel parse + assemble, serial writes, in chunks so thousands of
+    // subagent transcripts are never all held in memory at once.
+    let mut worklist = worklist.into_iter().peekable();
+    while worklist.peek().is_some() {
+        let chunk: Vec<_> = worklist.by_ref().take(64).collect();
+        let assembled: Vec<Result<(AssembledSession, usize)>> = chunk
+            .into_par_iter()
+            .map(|(path, file_path, stat)| {
+                let parsed = parse_file(&path)?;
+                let skipped = parsed.skipped_count();
+                let session_id = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let fallback_name = path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .map(|s| s.to_string_lossy().into_owned());
+                Ok((
+                    assemble(parsed, file_path, session_id, stat, fallback_name),
+                    skipped,
+                ))
+            })
+            .collect();
+        for result in assembled {
+            let (session, skipped) = result?;
+            stats.parse_skipped_lines += skipped;
+            store.replace_session(&session)?;
+            stats.indexed += 1;
+        }
     }
     Ok(stats)
 }
@@ -255,6 +314,17 @@ pub fn index_all_sources(
 
 /// Discover Codex rollout logs recursively:
 /// `sessions_dir/**/*.jsonl` (year/month/day nesting). Missing dir → empty.
+/// `*.jsonl`, or `*.jsonl.zst` unless the plain file sits next to it (Codex
+/// mid-compression), so one rollout is never listed twice.
+fn is_rollout(p: &Path) -> bool {
+    let name = p.file_name().unwrap_or_default().to_string_lossy();
+    if let Some(plain) = name.strip_suffix(".zst") {
+        plain.ends_with(".jsonl") && !p.with_file_name(plain).exists()
+    } else {
+        name.ends_with(".jsonl")
+    }
+}
+
 pub fn discover_codex(sessions_dir: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let mut stack = vec![sessions_dir.to_path_buf()];
@@ -274,7 +344,7 @@ pub fn discover_codex(sessions_dir: &Path) -> Result<Vec<PathBuf>> {
             let p = entry.path();
             if p.is_dir() {
                 stack.push(p);
-            } else if p.is_file() && p.extension().is_some_and(|e| e == "jsonl") {
+            } else if p.is_file() && is_rollout(&p) {
                 out.push(p);
             }
         }
@@ -310,10 +380,12 @@ pub fn assemble_codex(
     }
 
     let session_id = parsed.session_id.unwrap_or_else(|| {
-        Path::new(&file_path)
-            .file_stem()
+        let name = Path::new(&file_path)
+            .file_name()
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let name = name.strip_suffix(".zst").unwrap_or(&name);
+        name.strip_suffix(".jsonl").unwrap_or(name).to_string()
     });
     let project_path = parsed.cwd;
     let project_name = project_path
@@ -364,7 +436,10 @@ pub fn index_codex(
 
     let mut worklist: Vec<(PathBuf, String, FileStat)> = Vec::new();
     for path in paths {
-        let meta = std::fs::metadata(&path)?;
+        // Codex compresses rollouts in the background: one may vanish here.
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
         let stat = FileStat {
             mtime_ns: mtime_ns(&meta),
             size: meta.len() as i64,
@@ -398,7 +473,11 @@ pub fn index_codex(
         .collect();
 
     for result in assembled {
-        let (session, skipped) = result?;
+        let (session, skipped) = match result {
+            Ok(r) => r,
+            Err(crate::error::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
         stats.parse_skipped_lines += skipped;
         store.replace_session(&session)?;
         stats.indexed += 1;
@@ -417,20 +496,29 @@ pub fn index_opencode(
     let Some(db_path) = db_path else {
         return Ok(stats);
     };
-    let sessions = opencode::read_opencode_sessions(db_path)?;
-    stats.files_seen = sessions.len();
-    for session in &sessions {
-        if incremental {
+    // Unchanged sessions (incremental) are not even exported.
+    let total = std::cell::Cell::new(0usize);
+    let exports = {
+        let store = &*store;
+        let keep = |id: &str, updated: i64| {
+            total.set(total.get() + 1);
             let stat = FileStat {
-                mtime_ns: session.file_mtime_ns,
-                size: session.file_size,
+                mtime_ns: updated.saturating_mul(1_000_000),
+                size: 0,
             };
-            if store.file_stat(&session.file_path)? == Some(stat) {
-                stats.skipped_unchanged += 1;
-                continue;
-            }
-        }
-        store.replace_session(session)?;
+            !incremental
+                || store
+                    .file_stat(&opencode::opencode_file_path(id))
+                    .ok()
+                    .flatten()
+                    != Some(stat)
+        };
+        opencode::export_sessions(db_path, &keep)?
+    };
+    stats.files_seen = total.get();
+    stats.skipped_unchanged = total.get() - exports.len();
+    for e in exports {
+        store.replace_session(&opencode::parse_export(&e.bytes)?)?;
         stats.indexed += 1;
     }
     Ok(stats)
@@ -451,4 +539,82 @@ fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_nanos() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod subagent_tests {
+    use super::*;
+
+    #[test]
+    fn compressed_codex_rollouts_are_found_once_and_read_like_plain_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = dir.path().join("2026/11/23");
+        std::fs::create_dir_all(&day).unwrap();
+        let id = "01a207e2-6533-7582-b3be-0b5d71362256";
+        let jsonl = format!(
+            "{{\"timestamp\":\"2026-11-23T10:10:07.394Z\",\"type\":\"session_meta\",\"payload\":{{\"session_id\":\"{id}\",\"cwd\":\"/w/p\"}}}}\n"
+        );
+        let zst = day.join(format!("rollout-2026-11-23T13-10-07-{id}.jsonl.zst"));
+        std::fs::write(&zst, zstd::encode_all(jsonl.as_bytes(), 3).unwrap()).unwrap();
+        std::fs::write(day.join("notes.zst"), b"x").unwrap();
+        assert_eq!(discover_codex(dir.path()).unwrap(), vec![zst.clone()]);
+        let parsed = parse_codex_file(&zst).unwrap();
+        assert_eq!(parsed.session_id.as_deref(), Some(id));
+        assert_eq!(parsed.cwd.as_deref(), Some("/w/p"));
+
+        // Mid-compression both exist: only the plain file is listed.
+        let plain = day.join(format!("rollout-2026-11-23T13-10-07-{id}.jsonl"));
+        std::fs::write(&plain, &jsonl).unwrap();
+        assert_eq!(discover_codex(dir.path()).unwrap(), vec![plain.clone()]);
+
+        // Indexed plain, then compressed by Codex: still one session.
+        let mut store = Store::open_in_memory().unwrap();
+        index_codex(&mut store, dir.path(), true).unwrap();
+        std::fs::remove_file(&plain).unwrap();
+        index_codex(&mut store, dir.path(), true).unwrap();
+        assert_eq!(store.session_count().unwrap(), 1);
+
+        // A cut-off or empty `.zst` ends the parse instead of looping.
+        let full = zstd::encode_all(jsonl.repeat(50).as_bytes(), 3).unwrap();
+        std::fs::write(&zst, &full[..full.len() / 2]).unwrap();
+        assert!(parse_codex_file(&zst).unwrap().skipped_count() <= 1);
+        std::fs::write(&zst, b"").unwrap();
+        assert!(parse_codex_file(&zst).unwrap().skipped_count() <= 1);
+        assert_eq!(
+            index_codex(&mut store, dir.path(), true).unwrap().indexed,
+            1
+        );
+    }
+
+    #[test]
+    fn finds_nested_subagents_and_counts_compressed_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir
+            .path()
+            .join("-p")
+            .join("11111111-1111-4111-8111-111111111111")
+            .join("subagents");
+        std::fs::create_dir_all(sub.join("workflows").join("wf_1")).unwrap();
+        std::fs::write(sub.join("agent-a1.jsonl"), "{}\n").unwrap();
+        std::fs::write(sub.join("agent-a1.meta.json"), "{}").unwrap();
+        std::fs::write(sub.join("agent-a2.jsonl.gz"), "x").unwrap();
+        std::fs::write(
+            sub.join("workflows").join("wf_1").join("agent-a3.jsonl"),
+            "{}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            sub.join("workflows").join("wf_1").join("journal.jsonl"),
+            "{}\n",
+        )
+        .unwrap();
+        let (found, gz) = discover_subagents(dir.path()).unwrap();
+        let names: Vec<_> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["agent-a1.jsonl", "agent-a3.jsonl"]);
+        assert_eq!(gz, 1);
+        assert!(discover_top_level(dir.path()).unwrap().is_empty());
+    }
 }

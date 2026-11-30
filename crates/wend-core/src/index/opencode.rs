@@ -10,7 +10,7 @@
 
 use crate::index::AssembledSession;
 use crate::model::{Block, MessageRecord};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 use std::path::Path;
 
@@ -22,36 +22,172 @@ pub fn opencode_file_path(session_id: &str) -> String {
 
 /// Read every opencode session from `db_path` (opened read-only; the live
 /// opencode process is never disturbed). Sessions are returned oldest-first.
+/// This is export + parse, the same path a cloud upload takes.
 pub fn read_opencode_sessions(db_path: &Path) -> crate::error::Result<Vec<AssembledSession>> {
-    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut sessions: Vec<RawSession> = Vec::new();
-    {
-        let mut stmt = conn.prepare(
-            "SELECT id, directory, title, time_created, time_updated, time_compacting
-             FROM session ORDER BY time_created",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(RawSession {
-                id: r.get(0)?,
-                directory: r.get(1)?,
-                title: r.get(2)?,
-                time_updated: r.get(4)?,
-                time_compacting: r.get::<_, Option<i64>>(5)?,
-            })
-        })?;
-        for row in rows {
-            sessions.push(row?);
-        }
-    }
+    export_sessions(db_path, &|_, _| true)?
+        .into_iter()
+        .map(|e| parse_export(&e.bytes))
+        .collect()
+}
 
-    let mut out = Vec::with_capacity(sessions.len());
-    for s in sessions {
-        let messages = read_messages(&conn, &s.id)?;
-        out.push(assemble_opencode(s, messages));
+/// One opencode session as a self-contained JSONL document: a
+/// `{"opencode_session":...}` line, then one `{"opencode_message":...}` line
+/// per message, parts kept as parsed JSON so a scrubber sees their structure.
+pub struct Export {
+    pub id: String,
+    /// Milliseconds since the epoch; changes whenever the session does.
+    pub time_updated: i64,
+    pub bytes: Vec<u8>,
+}
+
+/// Export the sessions `keep(id, time_updated)` accepts (callers skip
+/// unchanged ones before any message is read). Handles opencode's v1
+/// (`session`/`message`/`part`) and v2 (`session_v2`/`session_message`)
+/// schemas.
+pub fn export_sessions(
+    db_path: &Path,
+    keep: &dyn Fn(&str, i64) -> bool,
+) -> crate::error::Result<Vec<Export>> {
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    // During opencode's migration both schemas can hold sessions: read both,
+    // v2 first, each id once.
+    let mut sessions: Vec<(RawSession, bool)> = Vec::new();
+    if has_table(&conn, "session_v2")? {
+        let v2 = list_sessions(
+            &conn,
+            "SELECT id, directory, COALESCE(title,''), time_updated, time_compacting FROM session_v2 ORDER BY time_created",
+        )?;
+        sessions.extend(v2.into_iter().map(|s| (s, true)));
+    }
+    if has_table(&conn, "session")? {
+        let seen: std::collections::HashSet<String> =
+            sessions.iter().map(|(s, _)| s.id.clone()).collect();
+        let v1 = list_sessions(
+            &conn,
+            "SELECT id, directory, COALESCE(title,''), time_updated, time_compacting FROM session ORDER BY time_created",
+        )?;
+        sessions.extend(
+            v1.into_iter()
+                .filter(|s| !seen.contains(&s.id))
+                .map(|s| (s, false)),
+        );
+    }
+    let mut out = Vec::new();
+    for (s, v2) in sessions {
+        if !keep(&s.id, s.time_updated) {
+            continue;
+        }
+        let messages = if v2 {
+            read_v2_messages(&conn, &s.id)?
+        } else {
+            read_messages(&conn, &s.id)?
+        };
+        let mut bytes = serde_json::to_vec(&serde_json::json!({ "opencode_session": s }))?;
+        bytes.push(b'\n');
+        for m in &messages {
+            serde_json::to_writer(&mut bytes, &serde_json::json!({ "opencode_message": m }))?;
+            bytes.push(b'\n');
+        }
+        out.push(Export {
+            id: s.id.clone(),
+            time_updated: s.time_updated,
+            bytes,
+        });
     }
     Ok(out)
 }
 
+/// Rebuild a session from an [`Export`] (after scrubbing, on the server).
+pub fn parse_export(bytes: &[u8]) -> crate::error::Result<AssembledSession> {
+    let mut session: Option<RawSession> = None;
+    let mut messages = Vec::new();
+    for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        let mut v: Value = serde_json::from_slice(line)?;
+        if let Some(s) = v.get_mut("opencode_session") {
+            session = Some(serde_json::from_value(s.take())?);
+        } else if let Some(m) = v.get_mut("opencode_message") {
+            messages.push(serde_json::from_value(m.take())?);
+        }
+    }
+    let session = session.ok_or_else(|| {
+        crate::error::Error::InvalidData("opencode export has no session line".into())
+    })?;
+    Ok(assemble_opencode(session, messages))
+}
+
+fn list_sessions(conn: &Connection, sql: &str) -> crate::error::Result<Vec<RawSession>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([], |r| {
+        Ok(RawSession {
+            id: r.get(0)?,
+            directory: r.get(1)?,
+            title: r.get(2)?,
+            time_updated: r.get(3)?,
+            time_compacting: r.get::<_, Option<i64>>(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn has_table(conn: &Connection, name: &str) -> crate::error::Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
+            [name],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// v2 messages: `session_message` rows ordered by `seq`; user rows carry
+/// `text`, assistant rows `content` blocks; system and idle rows are not
+/// transcript.
+fn read_v2_messages(conn: &Connection, session_id: &str) -> crate::error::Result<Vec<RawMessage>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT type, time_created, data FROM session_message
+         WHERE session_id=?1 AND type IN ('user','assistant') ORDER BY seq",
+    )?;
+    let rows = stmt.query_map([session_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    // A malformed row is skipped; it never drops the whole session.
+    for (role, ts, data) in rows.flatten() {
+        let v: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+        out.push(v2_message(role, ts, &v));
+    }
+    Ok(out)
+}
+
+/// One v2 message as the shared `RawMessage`: a user message is its `text`,
+/// an assistant message its `content` blocks.
+fn v2_message(role: String, ts: i64, data: &Value) -> RawMessage {
+    let time_created = data
+        .get("time")
+        .and_then(|t| t.get("created"))
+        .and_then(Value::as_i64)
+        .unwrap_or(ts);
+    let parts = match data.get("content").and_then(Value::as_array) {
+        Some(blocks) => blocks.clone(),
+        None => data
+            .get("text")
+            .and_then(Value::as_str)
+            .map(|t| vec![serde_json::json!({ "type": "text", "text": t })])
+            .unwrap_or_default(),
+    };
+    RawMessage {
+        role,
+        time_created,
+        parts,
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 struct RawSession {
     id: String,
     directory: String,
@@ -60,6 +196,7 @@ struct RawSession {
     time_compacting: Option<i64>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct RawMessage {
     role: String,
     time_created: i64,
@@ -225,9 +362,15 @@ fn map_part(p: &Value) -> (String, Option<Block>) {
             (String::new(), Some(Block::Thinking { text }))
         }
         "tool" => {
-            let name = p.get("tool").and_then(Value::as_str).unwrap_or("tool");
+            // v1 parts carry `tool` / `callID`, v2 content blocks `name` / `id`.
+            let name = p
+                .get("tool")
+                .or_else(|| p.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("tool");
             let id = p
                 .get("callID")
+                .or_else(|| p.get("id"))
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
@@ -390,5 +533,36 @@ mod tests {
         assert_eq!(s.messages.len(), 1);
         assert_eq!(s.messages[0].fts_text, "do the thing");
         assert_eq!(s.messages[0].role.as_deref(), Some("user"));
+    }
+
+    #[test]
+    fn reads_the_v2_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        let c = Connection::open(&db).unwrap();
+        c.execute_batch(
+            "CREATE TABLE session_v2(id TEXT PRIMARY KEY, directory TEXT NOT NULL, title TEXT,
+                time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, time_compacting INTEGER);
+             CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL,
+                seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);
+             INSERT INTO session_v2 VALUES ('ses_1', '/Users/dev/proj', 'Queue choice', 1, 5, NULL);
+             INSERT INTO session_message VALUES ('m1','ses_1','user',1,2,2,'{\"time\":{\"created\":2},\"text\":\"why kafka for the queue\",\"files\":[]}');
+             INSERT INTO session_message VALUES ('m2','ses_1','system',2,3,3,'{\"text\":\"system prompt\"}');
+             INSERT INTO session_message VALUES ('m3','ses_1','assistant',3,4,4,'{\"time\":{\"created\":4},\"content\":[{\"type\":\"reasoning\",\"text\":\"think\"},{\"type\":\"tool\",\"id\":\"t1\",\"name\":\"read\",\"state\":{\"input\":{\"path\":\"a.rs\"}}},{\"type\":\"text\",\"text\":\"kafka keeps per-key order\"}]}');",
+        )
+        .unwrap();
+        drop(c);
+        let sessions = read_opencode_sessions(&db).unwrap();
+        assert_eq!(sessions.len(), 1);
+        let s = &sessions[0];
+        assert_eq!(s.session_id, "ses_1");
+        assert_eq!(s.project_path.as_deref(), Some("/Users/dev/proj"));
+        assert_eq!(s.messages.len(), 2, "system messages are not transcript");
+        assert!(s.messages[0].fts_text.contains("why kafka"));
+        assert!(s.messages[1].fts_text.contains("per-key order"));
+        assert!(
+            s.messages[1].fts_text.contains("read"),
+            "tool name is searchable"
+        );
     }
 }

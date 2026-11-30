@@ -372,7 +372,13 @@ pub fn hybrid_search(store: &Store, query: &str, limit: usize) -> Result<Vec<Sea
     use std::collections::HashMap;
 
     let over = limit.saturating_mul(3).max(limit);
-    let keyword = crate::search::search(store, query, over, None, None)?;
+    let keyword = crate::search::search(
+        store,
+        query,
+        over,
+        &crate::search::SearchFilters::default(),
+        crate::search::now_ms(),
+    )?;
 
     // Semantic: score every chunk embedded by the *current* model, keep the best
     // chunk per session.
@@ -414,6 +420,7 @@ pub fn hybrid_search(store: &Store, query: &str, limit: usize) -> Result<Vec<Sea
                 line_no: 0,
                 snippet: snippet_of(&c.text),
                 rank: 0.0,
+                last_ts: None,
             })
             .collect();
     }

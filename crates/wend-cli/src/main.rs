@@ -3,6 +3,7 @@
 mod cli;
 mod cloud;
 mod render;
+mod sync;
 mod update;
 
 use anyhow::{Context, Result};
@@ -41,9 +42,6 @@ fn run(args: Cli) -> Result<()> {
             include_subagents,
             embed,
         } => {
-            if include_subagents {
-                tracing::warn!("--include-subagents not yet implemented; indexing top-level only");
-            }
             let db = config::index_db_path()?;
             let projects = config::projects_dir()?;
             let codex = config::codex_sessions_dir()?;
@@ -55,8 +53,19 @@ fn run(args: Cli) -> Result<()> {
                 codex: &codex,
                 opencode_db: opencode_db.as_deref(),
             };
-            let stats = index::index_all_sources(&mut store, &sources, incremental)
+            let mut stats = index::index_all_sources(&mut store, &sources, incremental)
                 .with_context(|| format!("indexing {}", projects.display()))?;
+            if include_subagents {
+                let (paths, gz) = index::discover_subagents(&projects)?;
+                let sub = index::index_files(&mut store, paths, incremental)?;
+                stats.files_seen += sub.files_seen;
+                stats.indexed += sub.indexed;
+                stats.skipped_unchanged += sub.skipped_unchanged;
+                stats.parse_skipped_lines += sub.parse_skipped_lines;
+                if gz > 0 {
+                    println!("{gz} compressed subagent transcript(s) (.jsonl.gz) skipped");
+                }
+            }
             println!(
                 "indexed {} session(s) — {} unchanged, {} files seen, {} bad lines skipped",
                 stats.indexed, stats.skipped_unchanged, stats.files_seen, stats.parse_skipped_lines
@@ -81,16 +90,29 @@ fn run(args: Cli) -> Result<()> {
             source,
             live,
             limit,
+            project,
+            since,
             cloud,
+            local,
         } => {
             let role = role.map(|r| r.as_db_str());
             let source = source.map(|s| s.as_db_str());
-            if cloud {
-                if semantic || live || source == Some("opencode") {
-                    anyhow::bail!("--cloud searches Claude Code and Codex by keyword; --semantic, --live and --source opencode are not available with it yet");
-                }
+            let now = search::now_ms();
+            let filters = search::SearchFilters {
+                role: role.map(str::to_string),
+                source: source.map(str::to_string),
+                project: project.clone(),
+                since_ms: since.map(|d| now - i64::from(d) * 86_400_000),
+            };
+            if cloud && (semantic || live) {
+                anyhow::bail!("--cloud searches by keyword; --semantic and --live are local only");
+            }
+            // Logged in: the cloud is the default (it covers every machine and
+            // source); --local, --semantic and --live stay on this machine.
+            if cloud || (!local && !semantic && !live && cloud::logged_in()) {
+                sync::spawn_background();
                 let client = cloud::Client::load()?;
-                let hits = cloud::search(&client, &query, limit, role, source)?;
+                let hits = cloud::search(&client, &query, limit, &filters)?;
                 if json {
                     println!("{}", serde_json::to_string(&hits)?);
                     return Ok(());
@@ -153,7 +175,7 @@ fn run(args: Cli) -> Result<()> {
                 }
                 run_semantic(&store, &query, limit)?
             } else {
-                search::search(&store, &query, limit, role, source)?
+                search::search(&store, &query, limit, &filters, now)?
             };
             if json {
                 println!("{}", serde_json::to_string(&hits)?);
@@ -312,11 +334,15 @@ fn run(args: Cli) -> Result<()> {
             range,
             count,
             cloud,
+            local,
         } => {
-            if cloud {
-                if recovered {
-                    anyhow::bail!("--recovered is local only for now; run it without --cloud");
-                }
+            if cloud && recovered {
+                anyhow::bail!("--recovered is local only for now; run it without --cloud");
+            }
+            // Logged in: the local copy wins when this machine has the session
+            // (fresher, unscrubbed); otherwise the cloud.
+            if cloud || (!local && !recovered && cloud::logged_in() && !on_this_machine(&id)) {
+                sync::spawn_background();
                 let client = cloud::Client::load()?;
                 let fetched = cloud::session(&client, &id)?;
                 let chunks: Vec<String> = fetched
@@ -408,8 +434,14 @@ fn run(args: Cli) -> Result<()> {
             )
         }
 
-        Command::Resume { id, cloud, cwd } => {
-            if cloud {
+        Command::Resume {
+            id,
+            cloud,
+            local,
+            cwd,
+        } => {
+            if cloud || (!local && cloud::logged_in() && !on_this_machine(&id)) {
+                sync::spawn_background();
                 let client = cloud::Client::load()?;
                 let (sess, written) = cloud::resume(&client, &id, cwd.clone())?;
                 if let Some(path) = written {
@@ -439,7 +471,16 @@ fn run(args: Cli) -> Result<()> {
             device_name,
         } => cloud::login(enroll, server, device_name),
         Command::Logout => cloud::logout(),
-        Command::Sync { dry_run, yes } => cloud::sync(dry_run, yes),
+        Command::Sync {
+            dry_run,
+            yes,
+            background,
+        } => sync::sync(dry_run, yes, background),
+        Command::Offload {
+            older_than,
+            dry_run,
+            yes,
+        } => sync::offload(older_than, dry_run, yes),
 
         Command::Name { id, alias } => {
             if alias.trim().is_empty() {
@@ -691,7 +732,32 @@ fn run_semantic(store: &Store, query: &str, limit: usize) -> Result<Vec<SearchHi
 #[cfg(not(any(feature = "semantic", feature = "azure")))]
 fn run_semantic(store: &Store, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
     tracing::warn!("--semantic needs a build with --features semantic (or azure); keyword only");
-    Ok(search::search(store, query, limit, None, None)?)
+    Ok(search::search(
+        store,
+        query,
+        limit,
+        &search::SearchFilters::default(),
+        search::now_ms(),
+    )?)
+}
+
+/// Is the session in the local index *and* its transcript still on disk? An
+/// offloaded session stays in the index but its file is gone.
+fn on_this_machine(id: &str) -> bool {
+    let Ok(store) = open_store() else {
+        return false;
+    };
+    let Ok(found) = store.find_sessions(id, 2) else {
+        return false;
+    };
+    let [one] = found.as_slice() else {
+        return !found.is_empty();
+    };
+    match store.session_file_path(one.pk) {
+        Ok(Some(p)) if p.starts_with("opencode:") => true,
+        Ok(Some(p)) => std::path::Path::new(&p).exists(),
+        _ => false,
+    }
 }
 
 /// Print search hits (local and cloud share the format).

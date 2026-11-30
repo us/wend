@@ -94,9 +94,18 @@ pub enum Command {
         /// Max results.
         #[arg(long, default_value_t = 20)]
         limit: usize,
-        /// Search your synced history in wend cloud instead of the local index.
+        /// Only sessions whose project path or name contains this text.
         #[arg(long)]
+        project: Option<String>,
+        /// Only sessions active in the last N days.
+        #[arg(long)]
+        since: Option<u32>,
+        /// Search wend cloud (the default once logged in).
+        #[arg(long, conflicts_with = "local")]
         cloud: bool,
+        /// Search the local index even when logged in to wend cloud.
+        #[arg(long)]
+        local: bool,
     },
     /// Find how you reacted in similar past situations.
     ///
@@ -168,9 +177,13 @@ pub enum Command {
         /// Print only the message count, nothing else.
         #[arg(long)]
         count: bool,
-        /// Read the session from wend cloud instead of the local index.
-        #[arg(long)]
+        /// Read the session from wend cloud (the default once logged in, when
+        /// the session is not on this machine).
+        #[arg(long, conflicts_with = "local")]
         cloud: bool,
+        /// Use the local index only.
+        #[arg(long)]
+        local: bool,
     },
     /// Show the worktree/subagent topology for a project.
     Tree {
@@ -182,12 +195,16 @@ pub enum Command {
         /// Session id (short UUID prefix accepted).
         id: String,
         /// Take the session from wend cloud, downloading it here first if this
-        /// machine does not have it.
-        #[arg(long)]
+        /// machine does not have it (the default once logged in, when the
+        /// session is not in the local index).
+        #[arg(long, conflicts_with = "local")]
         cloud: bool,
+        /// Use the local index only.
+        #[arg(long)]
+        local: bool,
         /// With --cloud: the local checkout to resume in, when the session's
         /// original directory does not exist on this machine.
-        #[arg(long, requires = "cloud")]
+        #[arg(long)]
         cwd: Option<std::path::PathBuf>,
     },
     /// Connect this machine to wend cloud with a one-time enrollment token.
@@ -209,7 +226,23 @@ pub enum Command {
         /// Show what would be redacted and uploaded; upload nothing.
         #[arg(long)]
         dry_run: bool,
-        /// Skip the first-sync confirmation.
+        /// Confirm uploading sources this device has not uploaded before.
+        #[arg(long)]
+        yes: bool,
+        /// Run silently for agent hooks: only already-confirmed sources,
+        /// one at a time, output to a log file.
+        #[arg(long, hide = true)]
+        background: bool,
+    },
+    /// Delete local Claude Code and Codex transcripts that wend cloud holds.
+    Offload {
+        /// Only transcripts untouched for at least this many days.
+        #[arg(long)]
+        older_than: u32,
+        /// Show what would be deleted and what is lost; delete nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip the confirmation.
         #[arg(long)]
         yes: bool,
     },

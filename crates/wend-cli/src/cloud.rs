@@ -1,45 +1,52 @@
-//! wend cloud client: login, sync (scrub + upload), and cloud-backed search,
-//! show and resume. Everything here runs on the user's machine, so it is open
-//! source: anyone can read exactly what leaves the machine (see `sync`).
+//! wend cloud client: login, the HTTP client, and cloud-backed search, show
+//! and resume (sync and offload live in `sync.rs`). Everything here runs on
+//! the user's machine, so it is open source.
 
-use std::collections::{BTreeMap, HashMap};
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use wend_core::scrub::{Format, Scrubber, RULESET_VERSION};
 use wend_core::store::{MessageRow, SearchHit, SessionRef};
 use wend_core::{config, index};
 
-/// The server refuses bigger uploads.
-const MAX_UPLOAD: usize = 64 << 20;
-/// The server refuses transcripts that decompress to more than this.
-const MAX_TRANSCRIPT: i64 = 1 << 30;
-/// Raw bytes scrubbed in parallel before uploading (bounds memory: each file
-/// is held about three times while it is prepared).
-const BATCH_BYTES: i64 = 512 << 20;
 /// Largest transcript accepted back from the server (zip-bomb guard).
 const MAX_REHYDRATE: u64 = 1 << 30;
 
 // ---------- credentials and HTTP ----------
 
 #[derive(Serialize, Deserialize)]
-struct Credentials {
-    server: String,
-    device_id: i64,
-    token: String,
+pub(crate) struct Credentials {
+    pub(crate) server: String,
+    pub(crate) device_id: i64,
+    pub(crate) token: String,
 }
 
 pub struct Client {
-    server: String,
+    pub(crate) server: String,
     token: String,
-    agent: ureq::Agent,
+    /// The enrolled device, when the client came from the credentials file.
+    pub(crate) device_id: Option<i64>,
+    pub(crate) agent: ureq::Agent,
     /// Uploads stream up to 64 MiB; they get the server's 30-minute window.
-    upload_agent: ureq::Agent,
+    pub(crate) upload_agent: ureq::Agent,
+}
+
+/// Logged in through the credentials file, or the `WEND_TOKEN` +
+/// `WEND_SERVER` pair (the same rule `Client::load` applies).
+pub fn logged_in() -> bool {
+    let set = |k: &str| std::env::var(k).is_ok_and(|v| !v.trim().is_empty());
+    (set("WEND_TOKEN") && set("WEND_SERVER"))
+        || config::credentials_path().is_ok_and(|p| p.exists())
+}
+
+/// The stored credentials, or an error telling the user to log in.
+pub(crate) fn credentials() -> Result<Credentials> {
+    let path = config::credentials_path()?;
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|_| anyhow!("not logged in to wend cloud: run `wend login --enroll <token>`"))?;
+    serde_json::from_str(&raw).with_context(|| format!("corrupt {}", path.display()))
 }
 
 fn agent() -> ureq::Agent {
@@ -104,40 +111,43 @@ impl Client {
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
         };
-        let (server, token) = match from_env(env("WEND_TOKEN"), env("WEND_SERVER"))? {
-            Some(pair) => pair,
-            None => {
-                let path = config::credentials_path()?;
-                let raw = std::fs::read_to_string(&path).map_err(|_| {
-                    anyhow!("not logged in to wend cloud: run `wend login --enroll <token>`")
-                })?;
-                let c: Credentials = serde_json::from_str(&raw)
-                    .with_context(|| format!("corrupt {}", path.display()))?;
-                (c.server, c.token)
-            }
-        };
+        match from_env(env("WEND_TOKEN"), env("WEND_SERVER"))? {
+            Some((server, token)) => Client::new(&server, token, None),
+            None => Client::from_file(),
+        }
+    }
+
+    /// The client from the credentials file only, ignoring the environment
+    /// (background sync must never follow an inherited `WEND_SERVER`).
+    pub(crate) fn from_file() -> Result<Client> {
+        let c = credentials()?;
+        Client::new(&c.server, c.token, Some(c.device_id))
+    }
+
+    fn new(server: &str, token: String, device_id: Option<i64>) -> Result<Client> {
         Ok(Client {
-            server: check_server(&server)?,
+            server: check_server(server)?,
             token,
+            device_id,
             agent: agent(),
             upload_agent: upload_agent(),
         })
     }
 
-    fn url(&self, path: &str) -> String {
+    pub(crate) fn url(&self, path: &str) -> String {
         format!("{}{path}", self.server)
     }
 
-    fn auth(&self) -> String {
+    pub(crate) fn auth(&self) -> String {
         format!("Bearer {}", self.token)
     }
 
-    fn unreachable(&self, e: ureq::Error) -> anyhow::Error {
+    pub(crate) fn unreachable(&self, e: ureq::Error) -> anyhow::Error {
         anyhow!("wend cloud unreachable ({}): {e}", self.server)
     }
 
     /// GET a JSON body; non-2xx becomes an error carrying the server message.
-    fn get_json<T: serde::de::DeserializeOwned>(
+    pub(crate) fn get_json<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
         query: &[(&str, &str)],
@@ -155,7 +165,7 @@ impl Client {
 }
 
 /// Decode a 2xx JSON body, or turn the server's `{error}` into an error.
-fn json_or_error<T: serde::de::DeserializeOwned>(
+pub(crate) fn json_or_error<T: serde::de::DeserializeOwned>(
     mut resp: ureq::http::Response<ureq::Body>,
 ) -> Result<T> {
     let status = resp.status();
@@ -270,7 +280,7 @@ fn default_device_name() -> String {
 }
 
 /// Create or replace a file readable only by this user.
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -321,320 +331,6 @@ pub fn logout() -> Result<()> {
     Ok(())
 }
 
-// ---------- sync ----------
-
-#[derive(Deserialize)]
-struct Manifest {
-    files: Vec<ManifestFile>,
-    tombstones: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct ManifestFile {
-    original_path: String,
-    received_hash: String,
-    mtime: i64,
-    size: i64,
-}
-
-struct Candidate {
-    path: PathBuf,
-    source: &'static str,
-    mtime: i64,
-    size: i64,
-}
-
-/// A file scrubbed and ready to upload.
-struct Prepared {
-    candidate: Candidate,
-    hash: String,
-    raw_len: usize,
-    compressed: Vec<u8>,
-    hits: BTreeMap<String, Vec<String>>,
-}
-
-fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
-    meta.modified()
-        .ok()
-        .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos() as i64)
-        .unwrap_or_default()
-}
-
-fn candidates() -> Result<Vec<Candidate>> {
-    let mut out = Vec::new();
-    let projects = config::projects_dir()?;
-    let codex = config::codex_sessions_dir()?;
-    let found = index::discover_top_level(&projects)?
-        .into_iter()
-        .map(|p| (p, "claude"))
-        .chain(
-            index::discover_codex(&codex)?
-                .into_iter()
-                .map(|p| (p, "codex")),
-        );
-    for (path, source) in found {
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
-        };
-        out.push(Candidate {
-            mtime: mtime_ns(&meta),
-            size: meta.len() as i64,
-            path,
-            source,
-        });
-    }
-    Ok(out)
-}
-
-/// Scrub a whole transcript file line by line (from its first line, so the
-/// scrubber sees every tool call before its result), hash and compress it.
-fn prepare(c: Candidate) -> Result<Prepared> {
-    let mut raw = String::new();
-    std::fs::File::open(&c.path)?.read_to_string(&mut raw)?;
-    let format = if c.source == "codex" {
-        Format::Codex
-    } else {
-        Format::Claude
-    };
-    let mut scrubber = Scrubber::new(format);
-    let mut out = String::with_capacity(raw.len());
-    let mut hits: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for line in raw.split_inclusive('\n') {
-        let (body, nl) = match line.strip_suffix('\n') {
-            Some(b) => (b, "\n"),
-            None => (line, ""),
-        };
-        let (clean, found) = scrubber.line(body);
-        for h in found {
-            hits.entry(h.rule).or_default().push(h.masked);
-        }
-        out.push_str(&clean);
-        out.push_str(nl);
-    }
-    let hash = format!("{:x}", Sha256::digest(out.as_bytes()));
-    let compressed = zstd::encode_all(out.as_bytes(), 3)?;
-    Ok(Prepared {
-        candidate: c,
-        hash,
-        raw_len: out.len(),
-        compressed,
-        hits,
-    })
-}
-
-pub fn sync(dry_run: bool, yes: bool) -> Result<()> {
-    let start = Instant::now();
-    let client = Client::load()?;
-    // A dry run only peeks: it must not count as a sync on the server.
-    let peek: &[(&str, &str)] = if dry_run { &[("peek", "1")] } else { &[] };
-    let manifest: Manifest = client.get_json("/v1/manifest", peek)?;
-    let known: HashMap<&str, &ManifestFile> = manifest
-        .files
-        .iter()
-        .map(|f| (f.original_path.as_str(), f))
-        .collect();
-    let tombstoned: std::collections::HashSet<&str> =
-        manifest.tombstones.iter().map(String::as_str).collect();
-
-    let all = candidates()?;
-    let scanned = all.len();
-    let mut skipped_deleted = 0;
-    let mut unchanged = 0;
-    let mut work = Vec::new();
-    for c in all {
-        let key = c.path.to_string_lossy();
-        if tombstoned.contains(key.as_ref()) {
-            skipped_deleted += 1;
-            continue;
-        }
-        match known.get(key.as_ref()) {
-            Some(m) if m.mtime == c.mtime && m.size == c.size => unchanged += 1,
-            _ => work.push(c),
-        }
-    }
-
-    let first_sync = manifest.files.is_empty();
-    if first_sync && !dry_run && !yes {
-        println!(
-            "first sync: {} transcripts would be scrubbed and uploaded.",
-            work.len()
-        );
-        if !std::io::stdin().is_terminal() {
-            bail!("first sync needs confirmation: run `wend sync --dry-run` to review, then `wend sync --yes`");
-        }
-        eprint!("review with `wend sync --dry-run` first, or type `yes` to upload now: ");
-        std::io::stderr().flush().ok();
-        let mut answer = String::new();
-        std::io::stdin().read_line(&mut answer)?;
-        if answer.trim() != "yes" {
-            println!("nothing uploaded");
-            return Ok(());
-        }
-    }
-
-    let mut totals: BTreeMap<String, usize> = BTreeMap::new();
-    let (mut uploaded, mut stat_only, mut too_big, mut failed) = (0usize, 0usize, 0usize, 0usize);
-    let (mut bytes_raw, mut bytes_sent) = (0usize, 0usize);
-    let (work, oversized): (Vec<Candidate>, Vec<Candidate>) =
-        work.into_iter().partition(|c| c.size <= MAX_TRANSCRIPT);
-    for c in &oversized {
-        too_big += 1;
-        eprintln!("warning: {} is over 1 GB; not uploaded", c.path.display());
-    }
-    // Scrub in parallel, upload in order; one batch (by bytes) in memory at a time.
-    let mut iter = work.into_iter().peekable();
-    while iter.peek().is_some() {
-        let mut chunk: Vec<Candidate> = Vec::new();
-        let mut budget = 0i64;
-        while let Some(c) = iter.next_if(|c| chunk.is_empty() || budget + c.size <= BATCH_BYTES) {
-            budget += c.size;
-            chunk.push(c);
-        }
-        let prepared: Vec<Result<Prepared>> = chunk.into_par_iter().map(prepare).collect();
-        for p in prepared {
-            let p = match p {
-                Ok(p) => p,
-                Err(e) => {
-                    failed += 1;
-                    eprintln!("warning: skipped a transcript: {e:#}");
-                    continue;
-                }
-            };
-            for (rule, masks) in &p.hits {
-                *totals.entry(rule.clone()).or_default() += masks.len();
-            }
-            let path = p.candidate.path.to_string_lossy().into_owned();
-            if dry_run {
-                if !p.hits.is_empty() {
-                    println!("{path}");
-                    for (rule, masks) in &p.hits {
-                        let shown: Vec<&str> = masks.iter().take(3).map(String::as_str).collect();
-                        println!("  {:>4}  {rule}  {}", masks.len(), shown.join(" "));
-                    }
-                }
-                continue;
-            }
-            if known
-                .get(path.as_str())
-                .is_some_and(|m| m.received_hash == p.hash)
-            {
-                match client.patch_stat(&path, &p) {
-                    Ok(()) => {
-                        stat_only += 1;
-                        continue;
-                    }
-                    // Hash no longer stored (replaced or deleted): upload it.
-                    Err(e) if server_status(&e) == Some(409) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-            if p.compressed.len() > MAX_UPLOAD {
-                too_big += 1;
-                eprintln!(
-                    "warning: {path} is too large to upload ({} MB compressed)",
-                    p.compressed.len() >> 20
-                );
-                continue;
-            }
-            match client.upload(&path, &p) {
-                Ok(()) => {
-                    uploaded += 1;
-                    bytes_raw += p.raw_len;
-                    bytes_sent += p.compressed.len();
-                }
-                Err(e) if server_status(&e) == Some(409) => skipped_deleted += 1,
-                // One bad file must not block every file after it; stop only
-                // on auth or transport trouble.
-                Err(e) if server_status(&e).is_some_and(|s| s != 401) => {
-                    failed += 1;
-                    eprintln!("warning: {path} not uploaded: {e:#}");
-                }
-                Err(e) => return Err(e),
-            }
-        }
-    }
-
-    let verb = if dry_run { "would redact" } else { "redacted" };
-    let redactions: Vec<String> = totals.iter().map(|(r, n)| format!("{r} {n}")).collect();
-    println!(
-        "{scanned} transcripts: {uploaded} uploaded, {stat_only} unchanged content, {unchanged} unchanged, {skipped_deleted} deleted in the cloud, {too_big} too large, {failed} unreadable · {:.1} MB scrubbed -> {:.1} MB sent · {:.1}s",
-        bytes_raw as f64 / 1e6,
-        bytes_sent as f64 / 1e6,
-        start.elapsed().as_secs_f64()
-    );
-    println!(
-        "{verb}: {}",
-        if redactions.is_empty() {
-            "nothing".into()
-        } else {
-            redactions.join(", ")
-        }
-    );
-    if dry_run {
-        println!("dry run: nothing uploaded");
-    }
-    if failed > 0 {
-        bail!("{failed} transcript(s) could not be uploaded (see warnings above)");
-    }
-    Ok(())
-}
-
-fn server_status(e: &anyhow::Error) -> Option<u16> {
-    e.downcast_ref::<ServerError>().map(|s| s.status)
-}
-
-impl Client {
-    fn upload(&self, path: &str, p: &Prepared) -> Result<()> {
-        let resp = self
-            .upload_agent
-            .put(self.url("/v1/uploads"))
-            .header("Authorization", self.auth())
-            .header("x-wend-source", p.candidate.source)
-            .header("x-wend-path", percent_encode(path))
-            .header("x-wend-hash", &p.hash)
-            .header("x-wend-mtime", p.candidate.mtime.to_string())
-            .header("x-wend-size", p.candidate.size.to_string())
-            .header("x-wend-ruleset", RULESET_VERSION.to_string())
-            .send(&p.compressed[..])
-            .map_err(|e| self.unreachable(e))?;
-        json_or_error::<serde_json::Value>(resp).map(|_| ())
-    }
-
-    fn patch_stat(&self, path: &str, p: &Prepared) -> Result<()> {
-        let resp = self
-            .agent
-            .patch(self.url("/v1/uploads/stat"))
-            .header("Authorization", self.auth())
-            .send_json(serde_json::json!({
-                "original_path": path,
-                "mtime": p.candidate.mtime,
-                "size": p.candidate.size,
-                "hash": p.hash,
-            }))
-            .map_err(|e| self.unreachable(e))?;
-        if resp.status().is_success() {
-            Ok(())
-        } else {
-            json_or_error::<serde_json::Value>(resp).map(|_| ())
-        }
-    }
-}
-
-/// Header values must be printable ASCII: encode every other byte, and `%`,
-/// as `%XX` (the server decodes it).
-fn percent_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if (0x21..=0x7e).contains(&b) && b != b'%' {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 // ---------- cloud search / show / resume ----------
 
 #[derive(Deserialize)]
@@ -657,7 +353,7 @@ pub fn header(client: &Client) -> Result<String> {
         None => "never".into(),
     };
     Ok(format!(
-        "cloud: {} sessions (Claude Code, Codex), last sync {ago}",
+        "cloud: {} sessions (Claude Code, Codex, opencode), last sync {ago}",
         s.sessions
     ))
 }
@@ -675,22 +371,39 @@ pub fn search(
     client: &Client,
     query: &str,
     limit: usize,
-    role: Option<&str>,
-    source: Option<&str>,
+    filters: &wend_core::search::SearchFilters,
 ) -> Result<Vec<SearchHit>> {
     #[derive(Deserialize)]
     struct Hits {
         hits: Vec<SearchHit>,
     }
-    let limit = limit.to_string();
-    let mut q = vec![("q", query), ("limit", limit.as_str())];
-    if let Some(r) = role {
-        q.push(("role", r));
-    }
-    if let Some(s) = source {
-        q.push(("source", s));
-    }
+    let params = search_params(query, limit, filters);
+    let q: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
     Ok(client.get_json::<Hits>("/v1/search", &q)?.hits)
+}
+
+/// The query string for `/v1/search`. The query can carry text pasted from a
+/// conversation, so it is scrubbed before it leaves the machine.
+fn search_params(
+    query: &str,
+    limit: usize,
+    filters: &wend_core::search::SearchFilters,
+) -> Vec<(&'static str, String)> {
+    let mut q = vec![
+        ("q", wend_core::scrub::text(query).0),
+        ("limit", limit.to_string()),
+    ];
+    for (k, v) in [
+        ("role", filters.role.clone()),
+        ("source", filters.source.clone()),
+        ("project", filters.project.clone()),
+        ("since", filters.since_ms.map(|s| s.to_string())),
+    ] {
+        if let Some(v) = v {
+            q.push((k, v));
+        }
+    }
+    q
 }
 
 pub struct CloudSession {
@@ -751,6 +464,12 @@ pub fn resume(
     cwd_override: Option<PathBuf>,
 ) -> Result<(SessionRef, Option<PathBuf>)> {
     let s = session(client, id)?.session;
+    if s.session_id.starts_with("agent-") {
+        bail!(
+            "{} is a subagent transcript; Claude Code resumes its parent session instead",
+            s.session_id
+        );
+    }
     let written = match s.source.as_str() {
         "claude" => {
             let cwd = cwd_override
@@ -765,11 +484,18 @@ pub fn resume(
             // Claude Code keys its folder on the canonical path.
             let cwd = std::fs::canonicalize(&cwd)?;
             let target = claude_target(&config::projects_dir()?, &cwd, &s.session_id)?;
+            if target.exists() && crate::sync::is_offloaded(&target)? {
+                bail!(
+                    "{} holds only lines written after this session was offloaded; move it aside, then run resume again",
+                    target.display()
+                );
+            }
             if target.exists() {
                 None
             } else {
                 let (raw, _) = client.raw(&s.session_id)?;
                 write_new(&config::projects_dir()?, &target, &raw)?;
+                crate::sync::forget_offloaded(&target)?;
                 Some(target)
             }
         }
@@ -777,13 +503,26 @@ pub fn resume(
             let root = config::codex_sessions_dir()?;
             let on_disk = index::discover_codex(&root)?
                 .into_iter()
-                .any(|p| p.to_string_lossy().contains(&s.session_id));
-            if on_disk {
+                .find(|p| p.to_string_lossy().contains(&s.session_id));
+            if let Some(p) = &on_disk {
+                if crate::sync::is_offloaded(p)? {
+                    bail!(
+                        "{} holds only lines written after this session was offloaded; move it aside, then run resume again",
+                        p.display()
+                    );
+                }
+            }
+            if on_disk.is_some() {
                 None
             } else {
                 let (raw, file_name) = client.raw(&s.session_id)?;
                 let target = codex_target(&root, &s.session_id, &raw, file_name.as_deref())?;
                 write_new(&root, &target, &raw)?;
+                crate::sync::forget_offloaded(&target)?;
+                // Offloaded under the name Codex compressed it to.
+                let mut zst = target.clone().into_os_string();
+                zst.push(".zst");
+                crate::sync::forget_offloaded(Path::new(&zst))?;
                 Some(target)
             }
         }
@@ -879,9 +618,12 @@ pub fn codex_target(
         .join(format!("rollout-{stamp}-{session_id}.jsonl")))
 }
 
-/// `YYYY-MM-DDTHH-MM-SS` from `rollout-<that>-<id>.jsonl`, digits checked.
+/// `YYYY-MM-DDTHH-MM-SS` from `rollout-<that>-<id>.jsonl` (or `.jsonl.zst`,
+/// restored as plain `.jsonl`), digits checked.
 fn rollout_stamp(name: &str, session_id: &str) -> Option<String> {
     let stamp = name
+        .strip_suffix(".zst")
+        .unwrap_or(name)
         .strip_prefix("rollout-")?
         .strip_suffix(&format!("-{session_id}.jsonl"))?;
     let ok = stamp.len() == 19
@@ -1029,6 +771,12 @@ mod tests {
             codex_target(Path::new("/r"), id, raw, Some(&named)).unwrap(),
             Path::new("/r/2026/11/20").join(&named)
         );
+        // A rollout Codex compressed comes back as plain `.jsonl`, same stamp.
+        let zst = format!("{named}.zst");
+        assert_eq!(
+            codex_target(Path::new("/r"), id, raw, Some(&zst)).unwrap(),
+            Path::new("/r/2026/11/20").join(&named)
+        );
         // Anything else is ignored.
         for evil in [
             format!("../../x-{id}.jsonl"),
@@ -1054,42 +802,6 @@ mod tests {
         assert_eq!((server.as_str(), token.as_str()), ("https://s", "t"));
     }
 
-    #[test]
-    fn dry_run_hits_never_carry_the_secret() {
-        let dir = tempfile::tempdir().unwrap();
-        let secret = "ghp_aB3dE5fG7hJ9kL2mN4pQ6rS8tU0vW1xY2zA4";
-        let path = dir.path().join("s.jsonl");
-        std::fs::write(
-            &path,
-            format!("{{\"type\":\"user\",\"message\":{{\"content\":\"token {secret}\"}}}}\n"),
-        )
-        .unwrap();
-        let p = prepare(Candidate {
-            path,
-            source: "claude",
-            mtime: 0,
-            size: 0,
-        })
-        .unwrap();
-        assert!(!p.hits.is_empty());
-        for masks in p.hits.values() {
-            for m in masks {
-                assert!(
-                    !secret.contains(m.trim_end_matches("...")) || m.len() <= 7,
-                    "{m}"
-                );
-                assert!(!m.contains(&secret[4..]), "{m}");
-            }
-        }
-        let body = zstd::decode_all(&p.compressed[..]).unwrap();
-        assert!(!String::from_utf8(body).unwrap().contains(secret));
-    }
-
-    #[test]
-    fn paths_are_header_safe() {
-        assert_eq!(percent_encode("/a b/ç%.jsonl"), "/a%20b/%C3%A7%25.jsonl");
-    }
-
     #[cfg(unix)]
     #[test]
     fn credentials_file_is_private() {
@@ -1101,5 +813,24 @@ mod tests {
             std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn search_queries_are_scrubbed_before_they_leave() {
+        let filters = wend_core::search::SearchFilters {
+            project: Some("wend".into()),
+            ..Default::default()
+        };
+        let q = search_params(
+            "why ghp_aB3dE5fG7hJ9kL2mN4pQ6rS8tU0vW1xY2zA4 failed",
+            5,
+            &filters,
+        );
+        let query = &q.iter().find(|(k, _)| *k == "q").unwrap().1;
+        assert!(
+            !query.contains("ghp_aB3d") && query.contains("failed"),
+            "{query}"
+        );
+        assert!(q.contains(&("project", "wend".to_string())));
     }
 }
