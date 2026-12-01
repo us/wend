@@ -242,6 +242,10 @@ impl Store {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", true)?; // required for ON DELETE CASCADE
         conn.pragma_update(None, "temp_store", "MEMORY")?;
+        // Zero what a delete frees (rows, and the FTS segments an `optimize`
+        // replaces), so a deleted session's text does not linger in free
+        // space.
+        conn.pragma_update(None, "secure_delete", true)?;
         conn.busy_timeout(std::time::Duration::from_millis(5000))?;
         schema::migrate(conn)?;
         Ok(())
@@ -520,6 +524,13 @@ impl Store {
 
     /// Remove every row indexed from one transcript file (the inverse of
     /// [`Store::replace_session`]). Returns whether a session existed.
+    ///
+    /// An FTS5 delete only writes a marker: the deleted text's tokens stay in
+    /// the segments (and in every `VACUUM INTO` copy) until a merge reaches
+    /// them. `optimize` merges every segment now, which also drops what
+    /// earlier replaces left. It costs about 0.25 s per 100k messages (debug
+    /// build), so it runs here, on a real deletion, and never on a re-index.
+    // ponytail: one optimize per call; a batch delete would want one per batch.
     pub fn delete_session_file(&mut self, file_path: &str) -> Result<bool> {
         let tx = self.conn.transaction()?;
         let n = tx.execute(
@@ -530,6 +541,12 @@ impl Store {
             "DELETE FROM relations WHERE source_path=?1",
             params![file_path],
         )?;
+        if n > 0 {
+            tx.execute_batch(
+                "INSERT INTO messages_fts(messages_fts) VALUES('optimize');
+                 INSERT INTO sessions_fts(sessions_fts) VALUES('optimize');",
+            )?;
+        }
         tx.commit()?;
         Ok(n > 0)
     }

@@ -722,3 +722,156 @@ fn paths_filter_narrows_results_and_empty_matches_nothing() {
         .unwrap()
         .is_empty());
 }
+
+/// Whether any segment of the FTS table `table` holds `needle`'s bytes.
+fn fts_holds(db: &std::path::Path, table: &str, needle: &str) -> bool {
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .query_row(
+            &format!("SELECT count(*) > 0 FROM {table}_data WHERE instr(block, ?1) > 0"),
+            [needle.as_bytes()],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// A deleted session leaves nothing in the full-text segments, nor anywhere
+/// in the database file: the delete's FTS `optimize` drops its tokens, and
+/// `secure_delete` zeroes the freed space. A plain delete leaves the tokens
+/// behind (the control), so the scan can see them.
+#[test]
+fn a_deleted_session_leaves_no_text_in_the_index() {
+    const WORD: &str = "zq7quokka9";
+    // Past any prefix the term shares with its neighbour in a leaf.
+    const NEEDLE: &str = "q7quokka9";
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join("projects").join("-w-p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let write = |sid: &str| {
+        let line = serde_json::json!({"type":"user","uuid":"u1","timestamp":"2026-11-20T10:00:00.000Z",
+            "cwd":"/w/p","sessionId":sid,"message":{"role":"user","content":format!("plan the {WORD} rollout")}});
+        let title = serde_json::json!({"type":"ai-title","sessionId":sid,"aiTitle":format!("{WORD} rollout")});
+        let path = projects.join(format!("{sid}.jsonl"));
+        std::fs::write(&path, format!("{line}\n{title}\n")).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let gone = write("aaaa0000-0000-4000-8000-000000000001");
+    let db = dir.path().join("index.db");
+    let mut store = Store::open(&db).unwrap();
+    index_all(&mut store, &dir.path().join("projects"), false).unwrap();
+    assert!(fts_holds(&db, "messages_fts", NEEDLE), "indexed");
+    assert!(fts_holds(&db, "sessions_fts", NEEDLE), "titled");
+
+    assert!(store.delete_session_file(&gone).unwrap());
+    assert!(!fts_holds(&db, "messages_fts", NEEDLE));
+    assert!(!fts_holds(&db, "sessions_fts", NEEDLE));
+    drop(store);
+    let raw = rusqlite::Connection::open(&db).unwrap();
+    raw.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        .unwrap();
+    let bytes = std::fs::read(&db).unwrap();
+    assert!(
+        !bytes.windows(NEEDLE.len()).any(|w| w == NEEDLE.as_bytes()),
+        "no copy left anywhere in the file"
+    );
+
+    // Control: a plain delete, without the optimize, leaves the tokens.
+    write("aaaa0000-0000-4000-8000-000000000002");
+    let mut store = Store::open(&db).unwrap();
+    index_all(&mut store, &dir.path().join("projects"), false).unwrap();
+    drop(store);
+    raw.execute("DELETE FROM messages", []).unwrap();
+    assert!(
+        fts_holds(&db, "messages_fts", NEEDLE),
+        "a plain FTS5 delete only marks"
+    );
+}
+
+/// Cost on a 104k-message index (1000 sessions of 100 messages and two of
+/// 2000, 30 words each from a 5000-word vocabulary): a re-index of one
+/// session, a deletion (with its `optimize`) of 100 and of 2000 messages,
+/// and the first `optimize` alone.
+/// `cargo test -p wend-core --test index_golden delete_cost -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn delete_cost() {
+    use std::time::Instant;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("index.db");
+    drop(Store::open(&db).unwrap());
+    let mut raw = rusqlite::Connection::open(&db).unwrap();
+    raw.execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")
+        .unwrap();
+    let mut seed: u64 = 7;
+    let mut word = move || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        format!("w{}", (seed >> 33) % 5000)
+    };
+    let mut texts = |n: i64| -> Vec<String> {
+        (0..n)
+            .map(|_| (0..30).map(|_| word()).collect::<Vec<_>>().join(" "))
+            .collect()
+    };
+    let insert = |tx: &rusqlite::Transaction, s: i64, texts: &[String]| {
+        tx.execute(
+            "INSERT INTO sessions(id, session_id, file_path, title) VALUES (?1, ?1, ?2, ?3)",
+            rusqlite::params![s, format!("/p/{s}.jsonl"), texts[0]],
+        )
+        .unwrap();
+        for (m, text) in texts.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO messages(session_fk, line_no, role, text_for_fts) VALUES (?1, ?2, 'user', ?3)",
+                rusqlite::params![s, m as i64 + 1, text],
+            )
+            .unwrap();
+        }
+    };
+    let mut sessions: Vec<Vec<String>> = Vec::new();
+    let tx = raw.transaction().unwrap();
+    for s in 0..1002_i64 {
+        sessions.push(texts(if s < 1000 { 100 } else { 2000 }));
+        insert(&tx, s, &sessions[s as usize]);
+    }
+    tx.commit().unwrap();
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    // As `replace_session`: delete the session, write it again.
+    let replace: Vec<f64> = (0..20_i64)
+        .map(|s| {
+            let t = Instant::now();
+            let tx = raw.transaction().unwrap();
+            tx.execute("DELETE FROM sessions WHERE id=?1", [s]).unwrap();
+            insert(&tx, s, &sessions[s as usize]);
+            tx.commit().unwrap();
+            ms(t)
+        })
+        .collect();
+    let t = Instant::now();
+    raw.execute_batch(
+        "INSERT INTO messages_fts(messages_fts) VALUES('optimize');
+         INSERT INTO sessions_fts(sessions_fts) VALUES('optimize');",
+    )
+    .unwrap();
+    let first = ms(t);
+    drop(raw);
+    let mut store = Store::open(&db).unwrap();
+    let mut delete = |s: i64| {
+        let t = Instant::now();
+        assert!(store.delete_session_file(&format!("/p/{s}.jsonl")).unwrap());
+        ms(t)
+    };
+    let small: Vec<f64> = (100..109).map(&mut delete).collect();
+    let big = delete(1000);
+    println!(
+        "re-index of one 100-message session, median of 20: {:.1} ms\n\
+         deletion of one 100-message session, median of 9: {:.0} ms\n\
+         deletion of one 2000-message session: {big:.0} ms\n\
+         first optimize of the 104k-message index: {first:.0} ms; file {} MB",
+        median(replace),
+        median(small),
+        std::fs::metadata(&db).unwrap().len() / 1_000_000
+    );
+}
