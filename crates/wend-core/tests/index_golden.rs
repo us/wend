@@ -875,3 +875,50 @@ fn delete_cost() {
         std::fs::metadata(&db).unwrap().len() / 1_000_000
     );
 }
+
+/// The semantic half of `--semantic` reads chunk vectors through the same
+/// session filters as keyword search.
+#[test]
+fn chunk_vectors_honour_the_session_filters() {
+    let (_guard, projects) = temp_projects();
+    let mut store = Store::open_in_memory().unwrap();
+    index_all(&mut store, &projects, false).unwrap();
+    let pk = store.sessions_without_chunks("prose").unwrap()[0];
+    store
+        .insert_session_chunks(pk, &["gradient clipping".to_string()])
+        .unwrap();
+    let ids: Vec<(i64, Vec<f32>)> = store
+        .chunks_needing_vectors("m", None)
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| (id, vec![1.0]))
+        .collect();
+    store.store_chunk_vectors_batch("m", &ids).unwrap();
+
+    let count = |f: SearchFilters| store.all_chunk_vectors("m", "prose", &f).unwrap().len();
+    // The fixture session ran in /Users/dev/proj and ended 2026-06-10T11:00:05Z.
+    let ended = 1_781_089_205_000_i64;
+    assert_eq!(count(SearchFilters::default()), 1);
+    let f = |project: &str, source: &str, since_ms: i64| SearchFilters {
+        project: Some(project.into()),
+        source: Some(source.into()),
+        since_ms: Some(since_ms),
+        ..Default::default()
+    };
+    assert_eq!(
+        count(f("PROJ", "claude", ended - 1)),
+        1,
+        "every filter passes"
+    );
+    assert_eq!(
+        count(f("elsewhere", "claude", ended - 1)),
+        0,
+        "another project"
+    );
+    assert_eq!(count(f("proj", "codex", ended - 1)), 0, "another source");
+    assert_eq!(
+        count(f("proj", "claude", ended + 1)),
+        0,
+        "ended before the cutoff"
+    );
+}

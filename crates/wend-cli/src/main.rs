@@ -156,7 +156,7 @@ fn run(args: Cli) -> Result<()> {
                     codex: &codex,
                     opencode_db: opencode_db.as_deref(),
                 };
-                let hits = wend_core::live::search_live(&sources, &query, limit, role, source)?;
+                let hits = wend_core::live::search_live(&sources, &query, limit, &filters)?;
                 if json {
                     println!("{}", serde_json::to_string(&hits)?);
                 } else if hits.is_empty() {
@@ -190,7 +190,11 @@ fn run(args: Cli) -> Result<()> {
                         "--role only applies to keyword search; ignored with --semantic"
                     );
                 }
-                run_semantic(&store, &query, limit)?
+                let filters = search::SearchFilters {
+                    role: None,
+                    ..filters.clone()
+                };
+                run_semantic(&store, &query, limit, &filters)?
             } else {
                 search::search(&store, &query, limit, &filters, now)?
             };
@@ -848,18 +852,30 @@ fn run_embed(_store: &mut Store) -> Result<()> {
 }
 
 #[cfg(any(feature = "semantic", feature = "azure"))]
-fn run_semantic(store: &Store, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
-    Ok(wend_core::embed::hybrid_search(store, query, limit)?)
+fn run_semantic(
+    store: &Store,
+    query: &str,
+    limit: usize,
+    filters: &search::SearchFilters,
+) -> Result<Vec<SearchHit>> {
+    Ok(wend_core::embed::hybrid_search(
+        store, query, limit, filters,
+    )?)
 }
 
 #[cfg(not(any(feature = "semantic", feature = "azure")))]
-fn run_semantic(store: &Store, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+fn run_semantic(
+    store: &Store,
+    query: &str,
+    limit: usize,
+    filters: &search::SearchFilters,
+) -> Result<Vec<SearchHit>> {
     tracing::warn!("--semantic needs a build with --features semantic (or azure); keyword only");
     Ok(search::search(
         store,
         query,
         limit,
-        &search::SearchFilters::default(),
+        filters,
         search::now_ms(),
     )?)
 }

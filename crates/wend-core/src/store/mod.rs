@@ -1000,13 +1000,23 @@ impl Store {
     /// rather than an error.
     /// `kind` keeps cases out of ordinary prose search and vice versa; without
     /// it `wend search --semantic` would start returning situation text.
-    pub fn all_chunk_vectors(&self, model: &str, kind: &str) -> Result<Vec<ChunkVec>> {
-        let mut stmt = self.conn.prepare(
+    /// Only sessions that pass the session-level `filters` (source, project,
+    /// since, paths); `role` does not apply, a chunk spans both sides.
+    pub fn all_chunk_vectors(
+        &self,
+        model: &str,
+        kind: &str,
+        filters: &SearchFilters,
+    ) -> Result<Vec<ChunkVec>> {
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> =
+            vec![Box::new(model.to_string()), Box::new(kind.to_string())];
+        let filter_sql = filters.session_sql(3, &mut params);
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT s.session_id, COALESCE(s.source_kind,'claude'), COALESCE(s.title,''), COALESCE(s.project_name,''), c.text, v.vec
              FROM chunk_vectors v JOIN chunks c ON c.id=v.chunk_fk JOIN sessions s ON s.id=c.session_fk
-             WHERE v.model IS ?1 AND c.kind = ?2",
-        )?;
-        let rows = stmt.query_map(params![model, kind], |r| {
+             WHERE v.model IS ?1 AND c.kind = ?2{filter_sql}"
+        ))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |r| {
             let blob: Vec<u8> = r.get(5)?;
             Ok(ChunkVec {
                 session_id: r.get(0)?,

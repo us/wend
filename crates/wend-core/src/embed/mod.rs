@@ -368,24 +368,25 @@ fn snippet_of(text: &str) -> String {
 }
 
 /// Hybrid search: keyword (BM25) fused with chunk-level semantic (cosine) via RRF.
-pub fn hybrid_search(store: &Store, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+/// Both halves apply the session-level `filters`; `role` narrows only the
+/// keyword half, since a chunk spans both sides.
+pub fn hybrid_search(
+    store: &Store,
+    query: &str,
+    limit: usize,
+    filters: &crate::search::SearchFilters,
+) -> Result<Vec<SearchHit>> {
     use std::collections::HashMap;
 
     let over = limit.saturating_mul(3).max(limit);
-    let keyword = crate::search::search(
-        store,
-        query,
-        over,
-        &crate::search::SearchFilters::default(),
-        crate::search::now_ms(),
-    )?;
+    let keyword = crate::search::search(store, query, over, filters, crate::search::now_ms())?;
 
     // Semantic: score every chunk embedded by the *current* model, keep the best
     // chunk per session.
     let model = current_model_id()?;
     let mut semantic: Vec<SearchHit> = Vec::new();
     // Prose only: cases hold situation text, which would pollute ordinary search.
-    let chunks = store.all_chunk_vectors(&model, "prose")?;
+    let chunks = store.all_chunk_vectors(&model, "prose", filters)?;
     if !chunks.is_empty() {
         let mut embedder = Embedder::load()?;
         let qv = embedder.embed_query(query)?;

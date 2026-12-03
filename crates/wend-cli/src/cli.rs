@@ -120,7 +120,14 @@ pub enum Command {
     Search {
         /// Free-text query.
         query: String,
-        /// Hybrid keyword + semantic search (not implemented yet; falls back to keyword).
+        #[cfg_attr(
+            any(feature = "semantic", feature = "azure"),
+            doc = "Search by meaning: keyword fused with embeddings (run `wend index --embed` first)."
+        )]
+        #[cfg_attr(
+            not(any(feature = "semantic", feature = "azure")),
+            doc = "Search by meaning. This build has no embeddings and searches by keyword; install with `--features semantic` (or `azure`) to enable it."
+        )]
         #[arg(long)]
         semantic: bool,
         /// Emit machine-readable JSON (for the skill).
