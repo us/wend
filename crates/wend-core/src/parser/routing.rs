@@ -5,7 +5,7 @@
 //!   `attachment.content`; for `progress` at `data` (usually empty FTS).
 //! - `isCompactSummary` is a **top-level** field, not under `message`.
 //! - all non-boundary `system/*` lines are kept as traversable graph nodes
-//!   (empty FTS) — they parent real turns, so dropping them breaks recovery.
+//!   (empty FTS): they parent real turns, so dropping them breaks recovery.
 
 use crate::model::{
     Block, BoundaryRecord, BridgeRecord, MessageRecord, Routed, TitleUpdate, WorktreeRecord,

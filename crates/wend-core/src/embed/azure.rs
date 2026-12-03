@@ -6,7 +6,7 @@
 //! never placed in a URL.
 //!
 //! **This backend sends your prompt text off-machine.** Every string entering a
-//! request body goes through [`redact`] first — see its docs for why that is a
+//! request body goes through [`redact`] first; see its docs for why that is a
 //! hard requirement and what it can and cannot promise.
 
 use crate::error::{Error, Result};
@@ -66,7 +66,7 @@ impl Config {
     ///
     /// The middle case is an error rather than a quiet fallback because falling
     /// back would make the next `--embed` treat every Azure vector as belonging
-    /// to another model and overwrite the entire corpus with local vectors — a
+    /// to another model and overwrite the entire corpus with local vectors: a
     /// silent, paid-for downgrade triggered by one typo'd variable name.
     pub fn from_env() -> Result<Option<Self>> {
         let values: Vec<Option<String>> = VARS
@@ -82,7 +82,7 @@ impl Config {
     }
 
     /// The decision itself, split out from the environment read so it can be
-    /// tested directly — mutating process env in a test is racy under the
+    /// tested directly: mutating process env in a test is racy under the
     /// parallel test runner, and this is the rule worth pinning down.
     fn from_values(values: Vec<Option<String>>) -> Result<Option<Self>> {
         if values.iter().all(|v| v.is_none()) {
@@ -90,7 +90,7 @@ impl Config {
         }
         if let Some(i) = values.iter().position(|v| v.is_none()) {
             return Err(Error::InvalidData(format!(
-                "{} is unset or empty, but the other Azure variables are set — \
+                "{} is unset or empty, but the other Azure variables are set; \
                  refusing to fall back to the local backend, which would overwrite \
                  every Azure vector in the index",
                 VARS[i]
@@ -274,7 +274,7 @@ fn retry_delay(headers: Option<&ureq::http::HeaderMap>, attempt: u32) -> Duratio
 ///
 /// `index` is the position within *this request's* `input` array, so it is only
 /// meaningful against this batch. A missing, duplicated or out-of-range index
-/// would otherwise attach a vector to the wrong chunk — an error that is
+/// would otherwise attach a vector to the wrong chunk, an error that is
 /// invisible afterwards, since every vector still looks perfectly well-formed.
 fn reassemble(data: Vec<EmbeddingItem>, expected: usize) -> Result<Vec<Vec<f32>>> {
     if data.len() != expected {
@@ -326,7 +326,7 @@ fn normalize(mut v: Vec<f32>) -> Vec<f32> {
 ///
 /// Separate from [`Config`]'s all-three-or-none rule on purpose: an existing
 /// embedding-only setup must keep working untouched when this is unset. It is
-/// also deliberately absent from [`Config::model_id`] — that string keys stored
+/// also deliberately absent from [`Config::model_id`]: that string keys stored
 /// vectors, so folding the rerank deployment into it would invalidate every
 /// vector in the index the moment the user switched rerankers.
 pub struct Reranker {
@@ -348,7 +348,7 @@ struct RerankResponse {
 }
 
 impl Reranker {
-    /// `Ok(None)` when `WEND_AZURE_RERANK_DEPLOYMENT` is unset — retrieval then
+    /// `Ok(None)` when `WEND_AZURE_RERANK_DEPLOYMENT` is unset: retrieval then
     /// runs without a rerank stage rather than failing.
     pub fn from_env() -> Result<Option<Self>> {
         let Some(cfg) = Config::from_env()? else {
@@ -379,7 +379,7 @@ impl Reranker {
     ///
     /// Every string is redacted first. This request carries the current
     /// situation *and* dozens of stored ones, all of which are prose the user
-    /// typed — the same corpus that was measured to contain live AWS keys,
+    /// typed, the same corpus that was measured to contain live AWS keys,
     /// GitHub and npm tokens and database URIs. Skipping redaction here would
     /// reopen exactly the hole the embedding path closes.
     pub fn rerank(

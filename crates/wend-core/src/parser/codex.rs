@@ -424,7 +424,7 @@ fn join_fts(name: &str, detail: &str) -> String {
 }
 
 /// Join every `text` field of a content array. Codex uses `type: "text"`
-/// (user) and `type: "Text"` (agent) — matched case-insensitively by just
+/// (user) and `type: "Text"` (agent), matched case-insensitively by just
 /// reading the field.
 fn join_text_blocks(content: Option<&Value>) -> String {
     let arr = match content.and_then(Value::as_array) {

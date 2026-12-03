@@ -3,7 +3,7 @@
 //! offline).
 //!
 //! Each session is split into message-aligned text chunks (the user's own
-//! prompts; assistant/tool/log turns excluded — what *you asked* defines the
+//! prompts; assistant/tool/log turns excluded: what *you asked* defines the
 //! topic and keeps the corpus small/fast). Search embeds the query, scores
 //! chunks by cosine (= dot; both backends emit L2-normalized vectors), rolls
 //! chunks up to their session (max chunk score), and fuses with keyword via RRF.
@@ -12,7 +12,7 @@
 //! - `semantic`: local `fastembed` / ONNX, `multilingual-e5-small` (384-d).
 //!   e5 is asymmetric, so documents get a `passage:` prefix and queries a
 //!   `query:` prefix. Offline, free, and measurably weaker.
-//! - `azure`: Azure OpenAI `text-embedding-3-large` at 1024-d. Symmetric — it
+//! - `azure`: Azure OpenAI `text-embedding-3-large` at 1024-d. Symmetric: it
 //!   must NOT get the e5 prefixes. Sends text off-machine; see [`azure`].
 //!
 //! Measured on the author's real corpus (500 prompts, 34 Turkish queries):
@@ -30,7 +30,7 @@ const CHUNK_BYTES: usize = 1200;
 
 /// How many chunks go into one embedding request. Small on purpose: a batch
 /// holds 96+ full-length token sequences plus the model's working buffers per
-/// thread, and ONNX arenas only grow — a big batch is the fastest way to blow
+/// thread, and ONNX arenas only grow, and a big batch is the fastest way to blow
 /// past a memory budget. Override with `WEND_EMBED_BATCH`.
 fn embed_batch() -> usize {
     if let Ok(v) = std::env::var("WEND_EMBED_BATCH") {
@@ -139,7 +139,7 @@ pub fn active_backend() -> Result<Backend> {
 /// A loaded embedding backend.
 ///
 /// Every method is a `match` whose arms mirror the variant `cfg`s exactly. Miss
-/// one and the build breaks only in a single-feature configuration — which is
+/// one and the build breaks only in a single-feature configuration, which is
 /// why the test matrix compiles all four combinations.
 pub enum Embedder {
     /// Boxed: the loaded ONNX session is ~1.2 KB inline, which would make every
@@ -246,7 +246,7 @@ impl Local {
 /// Measures bytes, not chars. The previous version tested `m.len()` (bytes) but
 /// then cut on `CHUNK_BYTES` *chars*, so multi-byte text overshot badly: on the
 /// author's real corpus 64% of chunks exceeded the 1200-byte target, topping out
-/// at 2431 B (~767 tokens) — well past the local model's 512-token window, where
+/// at 2431 B (~767 tokens), well past the local model's 512-token window, where
 /// fastembed silently truncates.
 fn hard_split(m: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -298,7 +298,7 @@ fn chunk_texts(msgs: &[String]) -> Vec<String> {
 /// Chunk any un-chunked sessions. Returns how many chunks were created.
 ///
 /// Split from [`embed_pending`] so a caller can chunk first, ask how much work
-/// that produced, and tell the user what it will cost *before* spending money —
+/// that produced, and tell the user what it will cost *before* spending money:
 /// counting pending vectors before chunking always reports zero on a fresh index.
 pub fn build_chunks(store: &mut Store) -> Result<usize> {
     let mut created = 0;
@@ -393,7 +393,7 @@ pub fn hybrid_search(store: &Store, query: &str, limit: usize) -> Result<Vec<Sea
         for c in chunks {
             if c.vec.len() != qv.len() {
                 return Err(Error::InvalidData(format!(
-                    "stored vector is {}-d but the query is {}-d — run `wend index --embed`",
+                    "stored vector is {}-d but the query is {}-d; run `wend index --embed`",
                     c.vec.len(),
                     qv.len()
                 )));

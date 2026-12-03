@@ -1,4 +1,4 @@
-//! Worktree/session topology — group sessions by repo and surface git-worktree
+//! Worktree/session topology: group sessions by repo and surface git-worktree
 //! relationships, the one view no competing tool offers.
 //!
 //! A worktree is detected two ways: explicitly from a `worktree-state` record

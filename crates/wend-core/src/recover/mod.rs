@@ -1,4 +1,4 @@
-//! Compaction recovery — the ⭐ feature.
+//! Compaction recovery: the ⭐ feature.
 //!
 //! After Claude compacts a session, the live UI shows only the post-compaction
 //! summary and everything after it; the pre-compaction turns are hidden. We index
@@ -28,7 +28,7 @@ pub struct BoundaryMarker {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecoveredMessage {
     pub row: MessageRow,
-    /// True if this message precedes the last compaction boundary — i.e. the live
+    /// True if this message precedes the last compaction boundary, i.e. the live
     /// UI no longer shows it.
     pub pre_compaction: bool,
 }
@@ -45,10 +45,10 @@ pub enum Item {
 pub struct Recovered {
     pub items: Vec<Item>,
     pub boundary_count: usize,
-    /// Number of pre-(last-)compaction messages — the history the live UI hides.
+    /// Number of pre-(last-)compaction messages: the history the live UI hides.
     pub recovered_count: usize,
     /// Boundaries whose `logical_parent_uuid` lives in another file (cross-session
-    /// resume) — their earliest history can't be reconstructed from this session.
+    /// resume); their earliest history can't be reconstructed from this session.
     pub cross_file_boundaries: usize,
 }
 

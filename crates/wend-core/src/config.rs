@@ -62,7 +62,7 @@ pub fn codex_sessions_dir() -> Result<PathBuf> {
 }
 
 /// Opencode's SQLite database (`~/.local/share/opencode/opencode.db`).
-/// Override with `WEND_OPENCODE_DB`. `None` when the file does not exist —
+/// Override with `WEND_OPENCODE_DB`. `None` when the file does not exist:
 /// opencode simply is not installed, which is not an error.
 pub fn opencode_db_path() -> Result<Option<PathBuf>> {
     if let Ok(p) = std::env::var("WEND_OPENCODE_DB") {

@@ -70,7 +70,7 @@ fn run(args: Cli) -> Result<()> {
                 }
             }
             println!(
-                "indexed {} session(s) — {} unchanged, {} files seen, {} bad lines skipped",
+                "indexed {} session(s): {} unchanged, {} files seen, {} bad lines skipped",
                 stats.indexed, stats.skipped_unchanged, stats.files_seen, stats.parse_skipped_lines
             );
             // Edit spans for sessions indexed before `why` existed; once.
@@ -82,7 +82,7 @@ fn run(args: Cli) -> Result<()> {
             }
             if opencode_db.is_none() {
                 tracing::info!(
-                    "opencode not found — skipping (no ~/.local/share/opencode/opencode.db)"
+                    "opencode not found, skipping (no ~/.local/share/opencode/opencode.db)"
                 );
             }
             if embed {
@@ -198,7 +198,7 @@ fn run(args: Cli) -> Result<()> {
                 println!("{}", serde_json::to_string(&hits)?);
             } else if hits.is_empty() {
                 if store.session_count().unwrap_or(0) == 0 {
-                    println!("index is empty — run `wend index` first");
+                    println!("index is empty; run `wend index` first");
                 } else {
                     println!("no matches for {query:?}");
                 }
@@ -241,7 +241,7 @@ fn run(args: Cli) -> Result<()> {
                 // plainly rather than inferring pending work from raw turns —
                 // action-item extraction is unreliable, and a confident wrong
                 // list of open items is worse than none.
-                println!("no compaction summary yet — nothing more can be said honestly");
+                println!("no compaction summary yet, so nothing more can be said honestly");
                 return Ok(());
             }
 
@@ -304,7 +304,7 @@ fn run(args: Cli) -> Result<()> {
                     println!("{}", m.text);
                 }
                 if msgs.is_empty() {
-                    println!("no messages — run `wend index` first");
+                    println!("no messages; run `wend index` first");
                 }
             }
             Ok(())
@@ -323,7 +323,7 @@ fn run(args: Cli) -> Result<()> {
                 opencode_db
                     .as_deref()
                     .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "(not found — skipping)".to_string())
+                    .unwrap_or_else(|| "(not found, skipping)".to_string())
             );
             println!("index db:     {}", db.display());
             if db.exists() {
@@ -338,7 +338,7 @@ fn run(args: Cli) -> Result<()> {
                 println!("messages:     {}", store.message_count()?);
                 println!("semantic:     {}", semantic_status(&store));
             } else {
-                println!("index:        not built — run `wend index`");
+                println!("index:        not built; run `wend index`");
             }
             Ok(())
         }
@@ -427,7 +427,7 @@ fn run(args: Cli) -> Result<()> {
                 );
                 if rec.cross_file_boundaries > 0 {
                     h.push_str(&format!(
-                        "\n  note: {} boundary(ies) continue from another session file — that earliest history isn't included here",
+                        "\n  note: {} boundary(ies) continue from another session file, and that earliest history isn't included here",
                         rec.cross_file_boundaries
                     ));
                 }
@@ -602,7 +602,7 @@ fn run(args: Cli) -> Result<()> {
             if topo.projects.is_empty() {
                 match &project {
                     Some(p) => println!("no sessions match {p:?}"),
-                    None => println!("no sessions indexed — run `wend index`"),
+                    None => println!("no sessions indexed; run `wend index`"),
                 }
                 return Ok(());
             }
@@ -645,7 +645,7 @@ fn run(args: Cli) -> Result<()> {
         }
         Command::Export { .. } => {
             anyhow::bail!(
-                "`export` is not implemented yet — use `wend show <id>` to read a transcript for now"
+                "`export` is not implemented yet; use `wend show <id>` to read a transcript for now"
             )
         }
         Command::Update { check } => {
@@ -702,7 +702,7 @@ fn semantic_status(store: &Store) -> String {
             let n = store.chunk_vector_count(Some(&model)).unwrap_or(0);
             let other = store.chunk_vector_count(None).unwrap_or(0) - n;
             let stale = if other > 0 {
-                format!(", {other} from another model — rerun `wend index --embed`")
+                format!(", {other} from another model; rerun `wend index --embed`")
             } else {
                 String::new()
             };
@@ -742,7 +742,7 @@ fn run_recall(situation: &str, json: bool, limit: usize) -> Result<()> {
                 );
             } else {
                 println!(
-                    "no confident precedent (best {best:.2} < floor {floor:.2}) — \
+                    "no confident precedent (best {best:.2} < floor {floor:.2}): \
                      roughly a quarter of reactions start a new topic rather than \
                      answering the last one, and this looks like one of those"
                 );
@@ -780,8 +780,8 @@ fn run_recall(situation: &str, json: bool, limit: usize) -> Result<()> {
                 // user will go (no better than random), but they do surface the
                 // criteria he raises. See evals/RESULTS.md.
                 println!(
-                    "{} precedent(s) — standards he has applied here before, \
-                     not a prediction of what he'll say, and not his approval.",
+                    "{} precedent(s): standards they have applied here before, \
+                     not a prediction of what they will say, and not their approval.",
                     ps.len()
                 );
             }
@@ -818,7 +818,7 @@ fn run_embed(store: &mut Store) -> Result<()> {
     #[cfg(feature = "semantic")]
     if backend == embed::Backend::Local {
         eprintln!(
-            "building semantic index via {backend} — {pending} chunk(s), CPU-bound, \
+            "building semantic index via {backend}: {pending} chunk(s), CPU-bound, \
              using {} thread(s) (set WEND_EMBED_THREADS to change; first run also \
              downloads the model)…",
             embed::embed_threads()
@@ -829,7 +829,7 @@ fn run_embed(store: &mut Store) -> Result<()> {
         // 344 tokens/chunk is the measured mean over a real corpus.
         let tokens = pending as f64 * 344.0;
         eprintln!(
-            "building semantic index via {backend} — {pending} chunk(s), \
+            "building semantic index via {backend}: {pending} chunk(s), \
              ~{:.2}M token(s), ~${:.2}; text is redacted before it leaves this machine…",
             tokens / 1e6,
             tokens / 1e6 * 0.13
@@ -1026,14 +1026,14 @@ fn print_transcript(
 fn resolve_or_report(store: &Store, id: &str) -> Result<SessionRef> {
     let candidates = store.find_sessions(id, 25)?;
     match candidates.len() {
-        0 => anyhow::bail!("no session matching '{id}' — run `wend search` to find one"),
+        0 => anyhow::bail!("no session matching '{id}'; run `wend search` to find one"),
         1 => Ok(candidates.into_iter().next().unwrap()),
         n => {
             // an exact full-id match disambiguates
             if let Some(exact) = candidates.iter().find(|s| s.session_id == id) {
                 return Ok(exact.clone());
             }
-            eprintln!("ambiguous id '{id}' — {n} sessions match:");
+            eprintln!("ambiguous id '{id}': {n} sessions match:");
             for c in &candidates {
                 let title = if c.title.is_empty() {
                     "(untitled)"

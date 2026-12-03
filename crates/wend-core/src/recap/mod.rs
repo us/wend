@@ -34,7 +34,7 @@ pub const HEADINGS: [&str; 9] = [
     "Optional Next Step",
 ];
 
-/// A parsed compaction summary. Missing sections are simply absent — template
+/// A parsed compaction summary. Missing sections are simply absent: template
 /// variants exist and a heading that never appeared is not an error.
 #[derive(Debug, Clone, Default)]
 pub struct Recap {
@@ -120,7 +120,7 @@ pub struct SessionRecap {
 ///
 /// With no summary the honest answer is the opening message and nothing more.
 /// Inferring "pending tasks" from raw turns is a different and much less reliable
-/// problem — decision and action-item extraction is measurably weak — and a
+/// problem (decision and action-item extraction is measurably weak), and a
 /// confidently wrong list of open items is worse than none.
 pub fn session_recap(store: &Store, session_pk: i64) -> Result<SessionRecap> {
     let summaries = store.compact_summaries(session_pk)?;

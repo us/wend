@@ -37,7 +37,7 @@ pub struct AssembledSession {
 }
 
 /// Where to find each agent product's history. Missing directories are not an
-/// error — that product is simply not installed.
+/// error: that product is simply not installed.
 #[derive(Debug, Clone)]
 pub struct Sources<'a> {
     pub claude: &'a Path,
@@ -175,7 +175,7 @@ pub fn session_id_of(source: &str, file_path: &str, text: &str) -> String {
 }
 
 /// Discover top-level session files: `projects_dir/<encoded>/<session>.jsonl`.
-/// Single-level only — files under `<session>/subagents` etc. are NOT included.
+/// Single-level only: files under `<session>/subagents` etc. are NOT included.
 pub fn discover_top_level(projects_dir: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let entries = match std::fs::read_dir(projects_dir) {
@@ -384,7 +384,7 @@ pub fn discover_codex(sessions_dir: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// Assemble a parsed Codex rollout file. The session title is the first thing
-/// the user typed (one line, capped) — Codex stores no title of its own.
+/// the user typed (one line, capped); Codex stores no title of its own.
 pub fn assemble_codex(
     parsed: CodexFile,
     file_path: String,
