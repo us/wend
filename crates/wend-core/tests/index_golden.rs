@@ -1,6 +1,6 @@
 //! Integration test: index the fixture corpus into a temp DB and assert counts,
 //! idempotency (no duplicates on re-index), and that keyword search works.
-//! Hermetic — uses a tempdir, never `~/.claude`.
+//! Hermetic: uses a tempdir, never `~/.claude`.
 
 use std::path::PathBuf;
 use wend_core::index::{index_all, index_all_sources, Sources};

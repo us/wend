@@ -39,7 +39,7 @@ CREATE TABLE session_vectors(
 
 /// v3: CHUNK-level semantic search. Each session is split into message-aligned
 /// text chunks; each chunk gets one embedding. Vectors are raw little-endian f32
-/// BLOBs (brute-force cosine in Rust — fast enough at this scale, no ANN needed).
+/// BLOBs (brute-force cosine in Rust, fast enough at this scale, no ANN needed).
 /// `chunk_vectors` cascades off `chunks` so rebuilding a session's chunks drops
 /// their vectors atomically. Replaces the v2 session-level table.
 /// `IF NOT EXISTS` throughout: an intermediate dev build may have created these
@@ -66,8 +66,8 @@ CREATE TABLE IF NOT EXISTS chunk_vectors(
 /// in bytes but hard-split it on that many *chars*, so 64% of real chunks
 /// overshot the 1200-byte target (max seen: 2431 B ≈ 767 tokens) and were
 /// silently truncated by the 512-token local model. Fixing the chunker doesn't
-/// repair chunks already on disk — `sessions_without_chunks` only re-chunks
-/// sessions with zero rows — so wipe them once and let the next `--embed`
+/// repair chunks already on disk (`sessions_without_chunks` only re-chunks
+/// sessions with zero rows), so wipe them once and let the next `--embed`
 /// rebuild.
 ///
 /// Both tables are deleted explicitly rather than leaning on the cascade:
@@ -92,7 +92,7 @@ UPDATE session_files SET source_kind='claude' WHERE source_kind='top_level';
 ///
 /// A *case* is a chunk whose `text` is a situation (what the agent had just done)
 /// and whose `payload` is the user's verbatim reaction to it. Reusing `chunks`
-/// means the embedding pipeline — model guard, batch writer, resume logic — works
+/// means the embedding pipeline (model guard, batch writer, resume logic) works
 /// on cases unmodified, because it only ever reads `chunks.text`.
 ///
 /// Wrapped in an explicit transaction: `execute_batch` hands the whole string to
@@ -181,7 +181,7 @@ CREATE INDEX idx_worktrees_session ON worktrees(session_fk);
 -- rowids, external-content + the 'delete' command drifts and `integrity-check`
 -- reports SQLITE_CORRUPT_VTAB. Contentful tables support plain DELETE and stay
 -- consistent across unlimited reindex cycles (verified). Cost: ~the FTS body is
--- duplicated on disk — an acceptable trade for correctness.
+-- duplicated on disk, an acceptable trade for correctness.
 CREATE VIRTUAL TABLE messages_fts USING fts5(
   text_for_fts, tokenize='porter unicode61 remove_diacritics 1');
 CREATE TRIGGER messages_ai AFTER INSERT ON messages WHEN new.text_for_fts <> '' BEGIN
@@ -214,7 +214,7 @@ END;
 ///
 /// Refuses an index written by a newer build, and only ever raises the stamp.
 /// Without this an older binary silently rewrites `user_version` downward, and
-/// the next newer binary replays every migration in between — which, once any of
+/// the next newer binary replays every migration in between, which, once any of
 /// them is destructive, deletes real data. That is not hypothetical: it happened
 /// during development, wiping a 28k-row chunk index that had cost real money to
 /// embed, because two worktrees at different schema versions shared one file.
@@ -297,7 +297,7 @@ mod tests {
 
     /// An index written by a newer build must be refused, not stamped backwards.
     /// A downgrade makes the next newer binary replay migrations it has already
-    /// applied — destructive ones included.
+    /// applied, destructive ones included.
     #[test]
     fn migrate_refuses_a_newer_schema() {
         let conn = Connection::open_in_memory().unwrap();
@@ -327,7 +327,7 @@ mod tests {
     /// v4 must actually wipe pre-existing chunks *and* their vectors, so the
     /// fixed chunker rebuilds them. Both deletes are explicit rather than relying
     /// on the cascade, because `migrate` runs on connections where
-    /// `foreign_keys` was never switched on — as here.
+    /// `foreign_keys` was never switched on, as here.
     #[test]
     fn v4_wipes_chunks_built_by_the_old_chunker() {
         let conn = Connection::open_in_memory().unwrap();

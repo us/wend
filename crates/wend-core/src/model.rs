@@ -2,8 +2,8 @@
 //!
 //! A Claude Code `.jsonl` line is routed into one of a few record kinds. Most
 //! line types (user/assistant/attachment/progress and all non-boundary
-//! `system/*`) become a [`MessageRecord`] graph node — even when they carry no
-//! searchable text — because the recovery DFS must be able to traverse through
+//! `system/*`) become a [`MessageRecord`] graph node, even when they carry no
+//! searchable text, because the recovery DFS must be able to traverse through
 //! them. Compaction boundaries, worktree state, bridges, and title metadata get
 //! their own records.
 
@@ -12,7 +12,7 @@ use serde_json::Value;
 
 /// A normalized, renderable content block. Stored as `content_json` so `show`
 /// and `export` reproduce the original transcript (base64 image bytes are never
-/// stored — only a descriptor).
+/// stored, only a descriptor).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Block {

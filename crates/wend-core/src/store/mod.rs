@@ -636,7 +636,7 @@ impl Store {
     }
 
     /// All message uuids for a session (used by recovery to detect cross-file
-    /// boundaries — a `logical_parent_uuid` not present here lives in another file).
+    /// boundaries: a `logical_parent_uuid` not present here lives in another file).
     pub fn session_message_uuids(
         &self,
         session_pk: i64,
@@ -677,7 +677,7 @@ impl Store {
     }
 
     /// Ordered text of the user's OWN prompts for a session (assistant/tool/log/
-    /// boilerplate excluded) — the input to chunking. What you asked defines the
+    /// boilerplate excluded): the input to chunking. What you asked defines the
     /// topic and keeps the embed corpus small and fast.
     pub fn semantic_messages(&self, session_pk: i64) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
@@ -703,7 +703,7 @@ impl Store {
     /// system reminders (`<…>`) / slash commands (`/…`). `limit` caps the total;
     /// `None` dumps everything. `source` restricts to one agent product.
     /// `tail` returns the *last* `limit` messages (newest) instead of the
-    /// first — still displayed oldest-first; requires `limit` to mean anything.
+    /// first, still displayed oldest-first; requires `limit` to mean anything.
     pub fn list_prose_messages(
         &self,
         role: &str,
@@ -768,7 +768,7 @@ impl Store {
     ///
     /// Atomic on purpose: [`Self::sessions_without_chunks`] only resurfaces
     /// sessions with *zero* chunk rows, so a crash partway through a row-at-a-time
-    /// insert would leave that session permanently half-chunked — it never looks
+    /// insert would leave that session permanently half-chunked: it never looks
     /// unfinished again, and the rest of its messages stay unsearchable forever.
     pub fn insert_session_chunks(&mut self, session_pk: i64, texts: &[String]) -> Result<usize> {
         let tx = self.conn.transaction()?;
@@ -890,7 +890,7 @@ impl Store {
     /// stale (SQLite's `<>` yields NULL there, which would never match).
     ///
     /// `kind` filters to one chunk kind; `None` means every kind, which is what
-    /// the backfill wants — miss it and one kind is never embedded and never
+    /// the backfill wants; miss it and one kind is never embedded and never
     /// costed.
     ///
     /// Loads every pending row at once: only use this when the caller knows the
@@ -906,7 +906,7 @@ impl Store {
     }
 
     /// How many chunks still need an embedding under `model` (`None` = every
-    /// kind). For pre-flight estimates — counts without loading any text.
+    /// kind). For pre-flight estimates: counts without loading any text.
     pub fn chunks_needing_vectors_count(&self, model: &str, kind: Option<&str>) -> Result<i64> {
         Ok(self.conn.query_row(
             "SELECT COUNT(*) FROM chunks c
@@ -919,7 +919,7 @@ impl Store {
     }
 
     /// One page of chunks still needing an embedding: ids above `after_id`,
-    /// at most `limit` rows, oldest chunk first. Stable across resumes — a
+    /// at most `limit` rows, oldest chunk first. Stable across resumes: a
     /// kill + rerun continues where it stopped instead of reloading everything.
     pub fn chunks_needing_vectors_after(
         &self,
@@ -952,7 +952,7 @@ impl Store {
     ///
     /// Batched because a full backfill is ~20k rows and autocommit-per-row is
     /// the dominant cost. The transaction deliberately covers only these writes,
-    /// never the network call that produced them — holding a write txn open
+    /// never the network call that produced them; holding a write txn open
     /// across a multi-second retry backoff buys nothing.
     pub fn store_chunk_vectors_batch(
         &mut self,
@@ -998,7 +998,7 @@ impl Store {
     /// zips to the shorter of the two vectors, so scoring a 1024-d query against
     /// a leftover 384-d vector yields a plausible-looking but meaningless number
     /// rather than an error.
-    /// `kind` keeps cases out of ordinary prose search and vice versa — without
+    /// `kind` keeps cases out of ordinary prose search and vice versa; without
     /// it `wend search --semantic` would start returning situation text.
     pub fn all_chunk_vectors(&self, model: &str, kind: &str) -> Result<Vec<ChunkVec>> {
         let mut stmt = self.conn.prepare(
@@ -1107,10 +1107,10 @@ impl Store {
     /// Raw keyword search: message-level hits ordered best-first (bm25 asc).
     /// `match_query` must already be a valid FTS5 query string (use
     /// [`crate::search::compile_any_query`]). Grouping to one-per-session happens in
-    /// [`crate::search::search`] — FTS5 aux functions can't be nested in SQL
+    /// [`crate::search::search`]: FTS5 aux functions can't be nested in SQL
     /// aggregates, so dedup is done in Rust over this ordered stream.
     /// `role`, when set (`"user"` / `"assistant"`), restricts hits to messages
-    /// with that role — the prose you typed vs. what the model said. Tool
+    /// with that role: the prose you typed vs. what the model said. Tool
     /// content isn't a role (it's blocks flattened into the user/assistant
     /// message's FTS body), so it can't be isolated here.
     pub fn search_raw(

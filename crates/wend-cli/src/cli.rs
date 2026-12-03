@@ -44,8 +44,8 @@ impl SourceFilter {
     }
 }
 
-/// wend: find, recover, and visualize your agent session history
-/// (Claude Code, Codex, opencode).
+/// wend: index, search and resume your coding-agent sessions (Claude Code,
+/// Codex, opencode).
 #[derive(Debug, Parser)]
 #[command(name = "wend", version, about)]
 pub struct Cli {
@@ -166,7 +166,7 @@ pub enum Command {
     /// Find how you reacted in similar past situations.
     ///
     /// Describe what an agent just did, and this returns what you actually said
-    /// the last times you faced something like it — verbatim, with provenance.
+    /// the last times you faced something like it, verbatim, with provenance.
     /// Evidence, not authority: it never stands in for your approval.
     Recall {
         /// The current situation: what the agent did or is proposing.
@@ -180,7 +180,7 @@ pub enum Command {
     },
     /// What a session was for, and what it left open.
     ///
-    /// Reads the compaction summaries Claude Code already wrote — they record
+    /// Reads the compaction summaries Claude Code already wrote; they record
     /// the original request and the pending tasks. Sessions that never compacted
     /// only get their opening message, because anything more would be guesswork.
     Recap {
@@ -195,10 +195,10 @@ pub enum Command {
     },
     /// Dump your own typed messages across all sessions, in flow order.
     ///
-    /// Real prompts only — tool results, system reminders, and slash commands
+    /// Real prompts only: tool results, system reminders, and slash commands
     /// are excluded (same filter the semantic index uses). For self-analysis.
     Messages {
-        /// Which side to dump (default: user — what you typed).
+        /// Which side to dump (default: user, what you typed).
         #[arg(long, value_enum, default_value = "user")]
         role: RoleFilter,
         /// Only dump sessions from one source: `claude`, `codex`, or `opencode`.
@@ -207,7 +207,7 @@ pub enum Command {
         /// Emit machine-readable JSON (for the skill).
         #[arg(long)]
         json: bool,
-        /// Cap the number of messages (default: no cap — dump everything).
+        /// Cap the number of messages (default: no cap, dump everything).
         #[arg(long)]
         limit: Option<usize>,
         /// Dump the most recent messages instead of the oldest (needs --limit).

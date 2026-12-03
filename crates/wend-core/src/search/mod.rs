@@ -1,6 +1,6 @@
 //! Search: compile user input into a safe FTS5 query and run it.
 //!
-//! User text must never reach `MATCH` raw — quotes, `-`, `:`, `*`, `()` and the
+//! User text must never reach `MATCH` raw: quotes, `-`, `:`, `*`, `()` and the
 //! `AND/OR/NOT` keywords would error or silently change semantics. We quote each
 //! whitespace-separated term (doubling embedded quotes) so every token is a
 //! literal, then join the terms with AND (titles) or OR (message bodies).

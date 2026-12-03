@@ -1,5 +1,5 @@
 //! Integration test: live search scans the raw fixture files with no index.
-//! Hermetic — uses a tempdir, never `~/.claude`.
+//! Hermetic: uses a tempdir, never `~/.claude`.
 
 use std::path::PathBuf;
 use wend_core::index::Sources;

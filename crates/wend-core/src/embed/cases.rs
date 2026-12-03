@@ -7,7 +7,7 @@
 //! Measured on the author's corpus: 73.3% of reactions are genuinely responsive
 //! to the preceding turn, 24.2% pivot to a new topic (unrecoverable by any
 //! situation representation), and the classes carrying transferable judgment
-//! — rejection, skepticism, granular nudge — are 33.4%.
+//! (rejection, skepticism, granular nudge) are 33.4%.
 //!
 //! # What this is not
 //!
@@ -26,7 +26,7 @@
 //!
 //! The retrieved distribution is deliberately skewed toward the emphatic and
 //! the unusual by [`diagnosticity`]. That is why it is a poor predictor and a
-//! good teacher — the two goals are in direct conflict here.
+//! good teacher: the two goals are in direct conflict here.
 //!
 //! # No hand-written vocabulary
 //!
@@ -35,7 +35,7 @@
 //! agreed with hand labels only 57% of the time and quietly made the feature
 //! useless to anyone whose language was not on the list. Emphasis is now read
 //! from punctuation, capitalisation and length relative to the corpus, and
-//! near-duplicates from character trigrams — all of which behave the same in any
+//! near-duplicates from character trigrams, all of which behave the same in any
 //! script.
 
 use crate::error::Result;
@@ -44,7 +44,7 @@ use crate::store::{NewCase, Store, TurnRow};
 
 /// Characters of the user's own preceding message kept for thread context.
 const PREV_USER_CHARS: usize = 600;
-/// Characters kept from the tail of the agent's prose — where it says what it
+/// Characters kept from the tail of the agent's prose, where it says what it
 /// did and asks for a decision.
 const ASSISTANT_TAIL_CHARS: usize = 1000;
 
@@ -95,7 +95,7 @@ fn clean(s: &str) -> String {
 /// (they carry `role='user'` but are machine output), system reminders and slash
 /// commands, compaction summaries (system-generated continuations), subagent
 /// turns, and messages that are only a bracketed marker such as
-/// `[Request interrupted by user]` or an `[Image #3]` attachment — all of which
+/// `[Request interrupted by user]` or an `[Image #3]` attachment, all of which
 /// would otherwise be stored as things this user said.
 fn spoken_user_text(row: &TurnRow) -> Option<String> {
     if row.role != "user" || row.is_sidechain || row.is_compact_summary {
@@ -190,7 +190,7 @@ impl AgentTurn {
 ///
 /// Walks rows in line order. A spoken user row closes a turn: everything since
 /// the previous spoken user row is the agent's side. Tool-result rows are *not*
-/// boundaries — a tool-heavy turn interleaves them with agent rows, and treating
+/// boundaries: a tool-heavy turn interleaves them with agent rows, and treating
 /// them as boundaries would truncate the prose and lose the tool names.
 pub fn cases_in_session(rows: &[TurnRow]) -> Vec<NewCase> {
     let mut out = Vec::new();
@@ -298,7 +298,7 @@ const CANDIDATES: usize = 40;
 /// Weights on the two scoring terms.
 ///
 /// **Baseline, not tuned.** They start at 1/1 because that is a neutral starting
-/// point, not because it is known to be right — Generative Agents used α = 1 and
+/// point, not because it is known to be right. Generative Agents used α = 1 and
 /// never tuned it either, which the research briefing flags explicitly. Sweeping
 /// these on a tuning split is an open verification item.
 const W_RELEVANCE: f32 = 1.0;
@@ -308,7 +308,7 @@ const W_DIAGNOSTICITY: f32 = 1.0;
 /// nearest neighbour.
 ///
 /// Separate values because cosine and cross-encoder scores are different
-/// quantities on different scales — one threshold for both would silently
+/// quantities on different scales; one threshold for both would silently
 /// mis-set whichever path was not tuned.
 ///
 /// The rerank floor is **measured, not guessed**. Swept over the real corpus
@@ -326,7 +326,7 @@ const W_DIAGNOSTICITY: f32 = 1.0;
 /// Two earlier values were wrong, and how they were wrong is worth keeping:
 /// 0.20 was a pure guess and let a biology question straight through. 0.35 came
 /// from a sweep that read the *first returned* precedent instead of the top
-/// scorer — but output is ordered by ascending diagnosticity, so that field is
+/// scorer, but output is ordered by ascending diagnosticity, so that field is
 /// the least diagnostic case, not the best match. The sweep looked clean and was
 /// measuring the wrong number.
 ///
@@ -347,7 +347,7 @@ const FLOOR_RERANK: f32 = 0.44;
 /// Worth noting, since it is the opposite of what you would expect: on this
 /// corpus cosine *separates better* than the cross-encoder does. Its gap is
 /// 0.230→0.523 where rerank's is only 0.405→0.470. The reranker is better at
-/// ordering the candidates it is given — which is what it is used for — but
+/// ordering the candidates it is given (which is what it is used for) but
 /// worse at saying "none of these belong here", because it scores every pair as
 /// a relevance question rather than a membership one.
 const FLOOR_COSINE: f32 = 0.38;
@@ -388,15 +388,15 @@ pub enum Recall {
 /// **Every signal here is language-independent by construction.** An earlier
 /// version scored emphasis with a hand-written list of Turkish and English
 /// words. That was wrong twice over: it silently made the feature work for one
-/// person and no one else, and it measured at 57% agreement with hand labels —
+/// person and no one else, and it measured at 57% agreement with hand labels,
 /// worse than the orthographic signals below, which need no vocabulary at all.
 ///
 /// - **length**, scored against the corpus median rather than a fixed band, so
 ///   "long for this person" means the same thing in any language;
-/// - **emphasis punctuation** — `!`, `?`, `...`, and runs of repeated
+/// - **emphasis punctuation**: `!`, `?`, `...`, and runs of repeated
 ///   characters. Shouting and insistence are punctuated the same way in every
 ///   language this tool has seen;
-/// - **capitalisation ratio** — sustained upper case is a universal intensity
+/// - **capitalisation ratio**: sustained upper case is a universal intensity
 ///   marker, and only counted for alphabetic characters so scripts without case
 ///   simply score zero here instead of being penalised.
 pub fn diagnosticity(reaction: &str) -> f32 {
@@ -446,7 +446,7 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 /// Retrieve the precedents most like `situation`.
 ///
 /// Advisory by construction: this reports what the user said before, with
-/// provenance. It must never be treated as their consent — predicting an
+/// provenance. It must never be treated as their consent: predicting an
 /// approval and acting on it would launder their standing rule that nothing is
 /// committed, pushed or released without them saying so.
 pub fn recall(store: &Store, situation: &str, limit: usize) -> Result<Recall> {
@@ -590,7 +590,7 @@ fn select_balanced(ranked: Vec<Precedent>, limit: usize) -> Vec<Precedent> {
 ///
 /// Deliberately character-based rather than word-based: it needs no tokeniser,
 /// no stop-word list and no vocabulary, so it behaves the same on Turkish,
-/// English or a mix of both — which is what this corpus actually is.
+/// English or a mix of both, which is what this corpus actually is.
 fn trigram_similarity(a: &str, b: &str) -> f32 {
     fn grams(s: &str) -> std::collections::HashSet<[char; 3]> {
         let c: Vec<char> = s
@@ -767,7 +767,7 @@ mod tests {
 
     /// Diagnosticity must not depend on knowing any language. The same message
     /// shape has to score the same whether it is written in Turkish, English or
-    /// a script with no upper case at all — the previous version scored emphasis
+    /// a script with no upper case at all; the previous version scored emphasis
     /// from a hand-written Turkish word list and worked for exactly one person.
     #[test]
     fn diagnosticity_is_language_independent() {
