@@ -47,6 +47,9 @@ fn widening_commands_refuse_without_a_terminal() {
         &["team", "delete", "core", "--yes"],
         &["offload", "--older-than", "30", "--yes"],
         &["login", "--enroll", "tok", "--server", "http://127.0.0.1:9"],
+        &["devices", "add"],
+        &["devices", "revoke", "5"],
+        &["web", "--print"],
         &["resume", ID, "--team", "core", "--yes"],
     ];
     for args in guarded {

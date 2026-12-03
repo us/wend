@@ -217,14 +217,18 @@ impl Teams {
     /// The team named (by name or id), or the only one the caller is in.
     fn pick(&self, arg: Option<&str>) -> Result<&Team> {
         if let Some(a) = arg.filter(|a| !a.is_empty()) {
-            if let Some(t) = self.teams.iter().find(|t| t.name == a || t.id == a) {
+            // An id first, across joined teams and pending invites: a team
+            // someone named "7" never captures `--team 7`. Names after.
+            if let Some(t) = self.teams.iter().find(|t| t.id == a) {
                 return Ok(t);
             }
-            if let Some(p) = self
-                .pending_for_me
-                .iter()
-                .find(|p| p.team == a || p.team_id == a)
-            {
+            if let Some(p) = self.pending_for_me.iter().find(|p| p.team_id == a) {
+                bail!("{}", accept_hint(p));
+            }
+            if let Some(t) = self.teams.iter().find(|t| t.name == a) {
+                return Ok(t);
+            }
+            if let Some(p) = self.pending_for_me.iter().find(|p| p.team == a) {
                 bail!("{}", accept_hint(p));
             }
             bail!("you are not in a team named '{a}'; `wend team ls` lists yours");
@@ -1793,6 +1797,46 @@ pub(crate) mod tests {
         assert!(last.starts_with("Sessions synced or indexed later will appear too."));
         assert!(last.contains("transcripts carry file paths and work done outside the folder"));
         assert!(last.contains("anything the patterns missed is visible"));
+    }
+
+    #[test]
+    fn a_team_id_wins_over_a_team_named_like_it() {
+        let all: Teams = serde_json::from_value(json!({
+            "me": "bob@x.io", "pending_for_me": [],
+            "teams": [
+                {"id": 9, "name": "7", "role": "member"},
+                {"id": 7, "name": "core", "role": "owner"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            all.pick(Some("7")).unwrap().name,
+            "core",
+            "--team 7 is the id"
+        );
+        assert_eq!(all.pick(Some("9")).unwrap().name, "7");
+        assert_eq!(
+            all.pick(Some("core")).unwrap().id,
+            "7",
+            "a name still works"
+        );
+    }
+
+    #[test]
+    fn a_pending_team_id_wins_over_a_joined_team_named_like_it() {
+        let all: Teams = serde_json::from_value(json!({
+            "me": "bob@x.io",
+            "pending_for_me": [{"team_id": 7, "team": "core", "added_by": "ada@x.io"}],
+            "teams": [{"id": 9, "name": "7", "role": "member"}]
+        }))
+        .unwrap();
+        let err = all.pick(Some("7")).err().unwrap().to_string();
+        assert_eq!(err, "ada@x.io added you to core; run `wend team accept`");
+        assert_eq!(
+            all.pick(Some("9")).unwrap().name,
+            "7",
+            "its own id still works"
+        );
     }
 
     #[test]
