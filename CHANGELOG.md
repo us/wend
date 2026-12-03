@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.3.0](https://github.com/us/wend/compare/v0.2.0...v0.3.0) (2026-12-03)
+
+
+### Features
+
+* **cloud:** scrub secrets and sync sessions to wend cloud ([df0687d](https://github.com/us/wend/commit/df0687d76603b216625b6ea9a6083e23bde94586))
+* **cloud:** share a project folder that is not a git repository ([832b95e](https://github.com/us/wend/commit/832b95ed8c88639b40cce7ed85fcc480989c0bfe))
+* **cloud:** sync every agent source and offload safely ([6630e8a](https://github.com/us/wend/commit/6630e8ace7f3a05aaca8551a541c4b77d3024cb4))
+* **cloud:** teams, sharing, team search and forks ([7f3c583](https://github.com/us/wend/commit/7f3c5833c3b1e1e954259aa2018a8768afedf0d9))
+* **cloud:** wend web, wend devices, and confirming the account on login ([472c081](https://github.com/us/wend/commit/472c081ade607d4688a748a75b7bb47acef3d31e))
+* **index:** index subagent transcripts with --include-subagents ([6630e8a](https://github.com/us/wend/commit/6630e8ace7f3a05aaca8551a541c4b77d3024cb4))
+* **remote:** normalize git remotes to one canonical form ([7f3c583](https://github.com/us/wend/commit/7f3c5833c3b1e1e954259aa2018a8768afedf0d9))
+* **search:** add --project and --since filters and a 30-day recency boost ([6630e8a](https://github.com/us/wend/commit/6630e8ace7f3a05aaca8551a541c4b77d3024cb4))
+* **search:** filter by session file paths and expose tier and score ([7f3c583](https://github.com/us/wend/commit/7f3c5833c3b1e1e954259aa2018a8768afedf0d9))
+* **search:** match any query term in message bodies ([144f9c5](https://github.com/us/wend/commit/144f9c5af91539ce95770afb0c0c9ff8c22d0781))
+* **why:** find the agent session that wrote a line ([27a75b0](https://github.com/us/wend/commit/27a75b08d7918c343c413accdffa06ce5ba3f3b9))
+
+
+### Bug Fixes
+
+* **cli:** drop em dashes from output and help text ([0c3dfeb](https://github.com/us/wend/commit/0c3dfeb2e9f5ea0362e9fe02ce7f9df402c85634))
+* **cli:** never print a user-chosen value as shell code in a command line ([0406800](https://github.com/us/wend/commit/0406800ee9a54e78f21c753557e89c2b1bba71b4))
+* **cloud:** keep agents from widening what you share ([39b2a25](https://github.com/us/wend/commit/39b2a252813493779f142ccbadb4e9a52060e9f4))
+* **cloud:** require an explicit server instead of a default URL ([227269e](https://github.com/us/wend/commit/227269e55fa703d15fed39573e6b760f032f9ca2))
+* **codex:** index and sync rollouts Codex compressed to .jsonl.zst ([6630e8a](https://github.com/us/wend/commit/6630e8ace7f3a05aaca8551a541c4b77d3024cb4))
+* **index:** read Claude Code isMeta and backfill it in place ([bf2886c](https://github.com/us/wend/commit/bf2886c66100899d09cceb2166840b30d0ba1892))
+* **index:** remove a deleted session's text from the index file ([1eef9a7](https://github.com/us/wend/commit/1eef9a721d1fdaa2e6acfee2135dadc13a824fd0))
+* **opencode:** read the v2 session schema ([6630e8a](https://github.com/us/wend/commit/6630e8ace7f3a05aaca8551a541c4b77d3024cb4))
+* **search:** apply every filter in --live and --semantic ([9c70fea](https://github.com/us/wend/commit/9c70feae9dd1b133f0c35a051e8cd6e38b91195a))
+* **sync:** keep the fork ledger and remote paths working on Windows ([14977f0](https://github.com/us/wend/commit/14977f09e4f76eb8a8e3803df3183b0496948f43))
+* **sync:** match the cloud's 512 MiB cap and show unindexed sessions ([8dc15c6](https://github.com/us/wend/commit/8dc15c6692d6b6120dfc5a92a97060e4da67750c))
+* **update:** retry running a just-written binary on ETXTBSY ([1bfddae](https://github.com/us/wend/commit/1bfddae7a585326f27c75b2757f829622f76eafb))
+* **why:** hash the checkout root as agents write absolute paths ([be7831c](https://github.com/us/wend/commit/be7831c8669d6dc383e14d624ddf7fdcbc35fd4c))
+
 ## [0.2.0](https://github.com/us/wend/compare/v0.1.0...v0.2.0) (2026-09-30)
 
 
