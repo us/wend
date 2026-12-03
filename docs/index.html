@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0a0a0a">
+  <title>wend: find, read and resume your past coding-agent sessions</title>
+  <meta name="description" content="wend indexes the Claude Code, Codex and opencode sessions on your machine so you can search them, read them, recover compacted history and resume them from the terminal.">
+  <link rel="canonical" href="https://usxperiments.com/wend/">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="wend">
+  <meta property="og:title" content="wend: find, read and resume your past coding-agent sessions">
+  <meta property="og:description" content="Search, read and resume your Claude Code, Codex and opencode history from the terminal. Open source, local first.">
+  <meta property="og:url" content="https://usxperiments.com/wend/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="wend: find, read and resume your past coding-agent sessions">
+  <meta name="twitter:description" content="Search, read and resume your Claude Code, Codex and opencode history from the terminal. Open source, local first.">
+  <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=general-sans@1&display=swap">
+  <script>try{if(!localStorage.getItem("theme-preference"))localStorage.setItem("theme-preference","dark")}catch(e){}</script>
+  <link rel="stylesheet" href="css/style.css">
+  <style>
+    /* NORMAL IS DEAD house tokens, a subset of brand-tokens src/tokens.css.
+       Dark is the default, light is the override. Neutral grey, no accent color:
+       the brand accent is the foreground color. The template's own variables are
+       mapped onto these in site.config.js (theme). */
+    :root {
+      color-scheme: dark;
+      --chrome: oklch(0.115 0 0);
+      --background: oklch(0.145 0 0);
+      --card: oklch(0.205 0 0);
+      --secondary: oklch(0.27 0 0);
+      --muted: oklch(0.25 0 0);
+      --accent: oklch(0.3 0 0);
+      --foreground: oklch(0.97 0 0);
+      --foreground-2: oklch(0.87 0 0);
+      --muted-foreground: oklch(0.74 0 0);
+      --fill-2: oklch(1 0 0 / 0.04);
+      --fill-3: oklch(1 0 0 / 0.05);
+      --border: oklch(1 0 0 / 0.08);
+      --input: oklch(1 0 0 / 0.42);
+      --brand-accent: oklch(0.96 0 0);
+      --brand-accent-foreground: oklch(0.145 0 0);
+      --success: oklch(0.76 0.17 150);
+      --glass-regular: oklch(0.28 0 0 / 0.78);
+      --glass-thick: oklch(0.28 0 0 / 0.85);
+      --glass-solid: oklch(0.26 0 0);
+      --glass-foreground: oklch(0.98 0 0);
+      --glass-muted-foreground: oklch(0.88 0 0);
+      --glass-edge: oklch(1 0 0 / 0.16);
+      --blur-regular: 24px;
+      --glass-saturate: 180%;
+      --shadow-overlay: 0 24px 60px -12px oklch(0 0 0 / 0.55);
+      --radius: 1rem;
+      --radius-panel: 2rem;
+      --radius-pill: 999px;
+      --brand-font-sans: "General Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+      --size-caption: 0.75rem;
+      --size-footnote: 0.875rem;
+      --size-body: 1.0625rem;
+      --size-title-3: 1.3125rem;
+      --size-title-2: 1.75rem;
+      --size-title-1: 2.5rem;
+      --weight-body: 450;
+      --weight-medium: 510;
+      --weight-strong: 590;
+      --tracking-display: -0.022em;
+      --tracking-caps: 0.1em;
+      --leading-display: 1.05;
+      --leading-title: 1.2;
+      --leading-body: 1.5;
+      --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+      --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+      --dur-hover: 150ms;
+      --dur-effects: 200ms;
+      --dur-sheet: 400ms;
+      --focus: 0 0 0 3px color-mix(in oklab, var(--brand-accent), transparent 50%);
+    }
+    [data-theme="light"] {
+      color-scheme: light;
+      --chrome: oklch(0.955 0 0);
+      --background: oklch(0.975 0 0);
+      --card: oklch(1 0 0);
+      --secondary: oklch(0.945 0 0);
+      --muted: oklch(0.93 0 0);
+      --accent: oklch(0.92 0 0);
+      --foreground: oklch(0.18 0 0);
+      --foreground-2: oklch(0.35 0 0);
+      --muted-foreground: oklch(0.5 0 0);
+      --fill-2: oklch(0 0 0 / 0.04);
+      --fill-3: oklch(0 0 0 / 0.06);
+      --border: oklch(0 0 0 / 0.1);
+      --input: oklch(0 0 0 / 0.45);
+      --brand-accent: oklch(0.2 0 0);
+      --brand-accent-foreground: oklch(1 0 0);
+      --success: oklch(0.5 0.13 150);
+      --glass-regular: oklch(1 0 0 / 0.7);
+      --glass-thick: oklch(1 0 0 / 0.85);
+      --glass-solid: oklch(0.97 0 0);
+      --glass-foreground: oklch(0.18 0 0);
+      --glass-muted-foreground: oklch(0.38 0 0);
+      --glass-edge: oklch(1 0 0 / 0.75);
+      --shadow-overlay: 0 24px 60px -12px oklch(0 0 0 / 0.14);
+    }
+    @media (prefers-reduced-transparency: reduce) {
+      :root, [data-theme="light"] { --glass-regular: var(--glass-solid); --glass-thick: var(--glass-solid); --blur-regular: 0px; }
+    }
+
+    /* Rules the shared stylesheet hard-codes, restated with the tokens. */
+    ::selection, pre::selection, pre *::selection, code::selection, code *::selection {
+      background: var(--foreground); color: var(--background);
+    }
+    .reading-progress { display: none; }
+    html { font-family: var(--brand-font-sans); font-size: 16px; }
+    body { font-weight: var(--weight-body); }
+    .sidebar { background: var(--chrome); }
+    .navbar { backdrop-filter: blur(var(--blur-regular)) saturate(var(--glass-saturate)); -webkit-backdrop-filter: blur(var(--blur-regular)) saturate(var(--glass-saturate)); }
+    .navbar .logo { color: var(--glass-foreground); font-weight: var(--weight-strong); }
+    .navbar-links a { color: var(--glass-muted-foreground); }
+    .navbar-links a:hover { color: var(--glass-foreground); }
+    .search-trigger, .theme-toggle { border-color: var(--input); border-radius: var(--radius-pill); color: var(--glass-muted-foreground); min-height: 32px; }
+    .search-trigger:hover, .theme-toggle:hover { color: var(--glass-foreground); border-color: var(--glass-foreground); }
+    @media (pointer: coarse) { .search-trigger, .theme-toggle { min-height: 44px; min-width: 44px; } }
+    .search-shortcut, .search-input-wrapper kbd { border-radius: var(--radius-pill); color: var(--muted-foreground); }
+    .search-modal-content { background: var(--glass-regular); backdrop-filter: blur(var(--blur-regular)) saturate(var(--glass-saturate)); -webkit-backdrop-filter: blur(var(--blur-regular)) saturate(var(--glass-saturate)); border: 1px solid var(--glass-edge); border-radius: var(--radius-panel); box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-overlay); color: var(--glass-foreground); }
+    .search-modal::backdrop { background: oklch(0 0 0 / 0.35); }
+    .search-result-title mark, .search-result-snippet mark { background: var(--accent); color: var(--foreground); font-weight: var(--weight-strong); text-decoration: underline; text-underline-offset: 2px; }
+    .search-result-snippet { font-weight: var(--weight-body); }
+    .search-result-item.selected { outline: 2px solid var(--foreground); outline-offset: -2px; }
+    .search-input-wrapper:focus-within { outline: none; box-shadow: inset 0 -2px 0 var(--foreground); }
+    .search-input-wrapper input:focus-visible { box-shadow: none; outline: none; }
+    .search-modal-content { background: var(--glass-thick); }
+    [data-theme] .sidebar-link.active { background: var(--accent); color: var(--foreground); font-weight: var(--weight-strong); }
+    .sidebar-link { border-radius: var(--radius-pill); padding-left: 14px; }
+    [data-theme] .footer { background: var(--chrome); border-top: 1px solid var(--border); color: var(--muted-foreground); padding: 32px 40px; align-items: flex-start; }
+    [data-theme] .footer-project { color: var(--foreground); }
+    [data-theme] .footer-license { color: var(--muted-foreground); }
+    [data-theme] .footer a { color: var(--foreground-2); text-decoration: underline; text-underline-offset: 3px; }
+    @media (max-width: 768px) { [data-theme] .footer { padding: 24px 20px; align-items: center; } }
+
+    /* Type scale. Display weight in titles, body weight 450. */
+    #article h1 { font-size: var(--size-title-1); font-weight: var(--weight-strong); line-height: var(--leading-display); letter-spacing: var(--tracking-display); }
+    #article h2 { font-size: var(--size-title-2); font-weight: var(--weight-strong); line-height: var(--leading-title); letter-spacing: var(--tracking-display); }
+    #article h3 { font-size: var(--size-title-3); font-weight: var(--weight-medium); line-height: var(--leading-title); letter-spacing: var(--tracking-display); }
+    #article p, #article ul, #article ol { font-size: var(--size-body); font-weight: var(--weight-body); line-height: var(--leading-body); }
+    #article strong { font-weight: var(--weight-strong); }
+    #article td, #article th { font-size: var(--size-footnote); }
+    #article table { font-variant-numeric: tabular-nums; font-size: var(--size-footnote); }
+    @media (max-width: 768px) { #article h1 { font-size: var(--size-title-2); } #article h2 { font-size: var(--size-title-3); } }
+
+    /* All-caps labels: caption size, house tracking, sans. */
+    .sidebar-section-title, #article .eyebrow, #article h4, #article th, #article pre[data-lang]::before, .code-copy-btn {
+      font-family: var(--brand-font-sans); font-size: var(--size-caption); font-weight: var(--weight-medium); letter-spacing: var(--tracking-caps);
+    }
+
+    /* Code is a well (muted), not a dark island. */
+    #article pre { border-radius: var(--radius); box-shadow: none; }
+    #article pre[data-lang]::before { color: var(--muted-foreground); border-radius: 0 var(--radius) 0 var(--radius); }
+    .code-copy-btn { background: var(--fill-2); border: 1px solid var(--border); color: var(--muted-foreground); border-radius: var(--radius-pill); }
+    .code-copy-btn:hover { background: var(--accent); color: var(--foreground); }
+    .code-copy-btn.copied { background: var(--accent); border-color: var(--border); color: var(--foreground); }
+    #article code { border-radius: 6px; }
+
+    /* Focus ring on every interactive element. */
+    a:focus-visible, button:focus-visible, input:focus-visible, .sidebar-link:focus-visible { box-shadow: var(--focus); outline: 2px solid transparent; }
+  </style>
+</head>
+<body>
+  <div class="reading-progress" id="reading-progress"></div>
+
+  <header class="navbar">
+    <div class="navbar-left">
+      <button class="hamburger" id="hamburger" aria-label="Toggle sidebar" aria-expanded="false" aria-controls="sidebar">
+        <span></span>
+        <span></span>
+        <span></span>
+      </button>
+      <a href="#" class="logo">wend</a>
+    </div>
+    <nav class="navbar-links"></nav>
+    <div class="navbar-right">
+      <button class="search-trigger" id="search-trigger" aria-label="Search" aria-haspopup="dialog">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <span class="search-shortcut">⌘K</span>
+      </button>
+      <button class="theme-toggle" id="theme-toggle" aria-label="Toggle theme">
+        <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="5"></circle>
+          <line x1="12" y1="1" x2="12" y2="3"></line>
+          <line x1="12" y1="21" x2="12" y2="23"></line>
+          <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+          <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+          <line x1="1" y1="12" x2="3" y2="12"></line>
+          <line x1="21" y1="12" x2="23" y2="12"></line>
+          <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+          <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+        </svg>
+        <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="overlay" id="overlay"></div>
+
+  <noscript>
+    <p style="padding:24px;max-width:720px;margin:0 auto">The wend documentation needs JavaScript to load its pages. The same pages are plain Markdown files in the <a href="https://github.com/us/wend/tree/main/docs/docs">docs folder on GitHub</a>.</p>
+  </noscript>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <nav id="sidebar-nav"></nav>
+    </aside>
+
+    <main class="content" id="content">
+      <article id="article"></article>
+    </main>
+  </div>
+
+  <footer class="footer">
+    <span>Released under the MIT License</span>
+    <span>Sessions shown on these pages: four. None is yours.</span>
+  </footer>
+
+  <dialog class="search-modal" id="search-modal" aria-label="Search">
+    <div class="search-modal-content">
+      <div class="search-input-wrapper">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <input type="text" id="search-input" role="combobox" aria-label="Search docs" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results" placeholder="Search documentation..." autocomplete="off" autofocus>
+        <kbd aria-hidden="true">esc</kbd>
+      </div>
+      <div class="search-results" id="search-results" role="listbox" aria-label="Search results"></div>
+      <div class="search-empty" id="search-status" role="status"></div>
+    </div>
+  </dialog>
+
+  <script type="module" src="js/theme.js"></script>
+  <script type="module" src="js/search.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
