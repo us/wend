@@ -6,6 +6,7 @@ mod render;
 mod sync;
 mod team;
 mod update;
+mod web;
 mod why;
 
 use anyhow::{Context, Result};
@@ -545,6 +546,20 @@ fn run(args: Cli) -> Result<()> {
             cloud::login(enroll, server, device_name)
         }
         Command::Logout => cloud::logout(),
+        Command::Devices { action } => {
+            // A new machine's token, and a browser session below, are for
+            // the person at the terminal, not for an agent.
+            match action {
+                Some(cli::DevicesAction::Add) => require_terminal("wend devices add")?,
+                Some(cli::DevicesAction::Revoke { .. }) => require_terminal("wend devices revoke")?,
+                None => {}
+            }
+            web::devices(action)
+        }
+        Command::Web { print } => {
+            require_terminal("wend web")?;
+            web::web(print)
+        }
         Command::Why {
             target,
             team,

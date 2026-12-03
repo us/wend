@@ -102,6 +102,18 @@ pub enum TeamAction {
     },
 }
 
+/// `wend devices ...`. Without one, the list.
+#[derive(Debug, Subcommand)]
+pub enum DevicesAction {
+    /// Print a 10-minute token and the command that adds a new machine.
+    Add,
+    /// Revoke a machine: it is signed out, with the browser sessions it opened.
+    Revoke {
+        /// The device id, as `wend devices` lists it.
+        id: i64,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Build or update the local index from Claude Code, Codex, and opencode history.
@@ -349,6 +361,18 @@ pub enum Command {
     },
     /// Disconnect this machine from wend cloud (revokes its token).
     Logout,
+    /// The machines on your wend cloud account: list, add one, revoke one.
+    Devices {
+        #[command(subcommand)]
+        action: Option<DevicesAction>,
+    },
+    /// Sign in to the wend cloud web app from this terminal: opens the
+    /// browser, or prints the link over SSH or without a display.
+    Web {
+        /// Print the sign-in link instead of opening the browser.
+        #[arg(long)]
+        print: bool,
+    },
     /// Scrub secrets from your Claude Code and Codex transcripts and upload them to wend cloud.
     Sync {
         /// Show what would be redacted and uploaded; upload nothing.

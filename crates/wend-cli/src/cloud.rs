@@ -226,7 +226,12 @@ impl std::fmt::Display for ServerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.status {
             401 => write!(f, "wend cloud: not authorized (token revoked or invalid); run `wend login --enroll <token>`"),
-            404 => write!(f, "wend cloud: not found"),
+            // A 404 with an error is the server's answer ("no device 9 on
+            // this account"); without one, an unknown route or record.
+            404 => match self.body.get("error").and_then(|e| e.as_str()) {
+                Some(msg) => write!(f, "wend cloud: {msg}"),
+                None => write!(f, "wend cloud: not found"),
+            },
             _ => write!(
                 f,
                 "wend cloud: HTTP {}: {}",
@@ -238,6 +243,15 @@ impl std::fmt::Display for ServerError {
 }
 
 impl std::error::Error for ServerError {}
+
+/// Ask on stderr; only `y` or `yes` is a yes, anything else (Enter too) is no.
+pub(crate) fn yes_no(prompt: &str) -> bool {
+    eprint!("{prompt}");
+    std::io::stderr().flush().ok();
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).is_ok()
+        && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
 
 // ---------- login / logout ----------
 
@@ -274,26 +288,82 @@ pub fn login(
         .header("x-wend-machine", machine_id()?)
         .send_json(serde_json::json!({ "token": token, "device_name": device_name }))
         .map_err(|e| anyhow!("wend cloud unreachable ({server}): {e}"))?;
-    #[derive(Deserialize)]
-    struct Enrolled {
-        device_id: i64,
-        token: String,
-    }
     let enrolled: Enrolled = json_or_error(resp)?;
-    let path = config::credentials_path()?;
+    // At a terminal, the account is confirmed before anything is written.
+    let ask = |email: &str| -> bool {
+        yes_no(&format!(
+            "This machine will sync to {}. Continue? [y/N] ",
+            crate::render::safe(email)
+        ))
+    };
+    let terminal = std::io::stdin().is_terminal();
+    finish_login(
+        &server,
+        &device_name,
+        enrolled,
+        &config::credentials_path()?,
+        terminal.then_some(&ask as &dyn Fn(&str) -> bool),
+    )
+}
+
+/// The enroll reply. `email` is absent on servers older than phase 5.
+#[derive(Deserialize)]
+pub(crate) struct Enrolled {
+    device_id: i64,
+    token: String,
+    #[serde(default)]
+    email: Option<String>,
+}
+
+/// Write the new credentials, or, when `confirm` (a terminal) says no to the
+/// account, revoke the new device again and leave the existing credentials
+/// file untouched. No email (an older server): no question, today's output.
+pub(crate) fn finish_login(
+    server: &str,
+    device_name: &str,
+    e: Enrolled,
+    path: &Path,
+    confirm: Option<&dyn Fn(&str) -> bool>,
+) -> Result<()> {
+    let email = e.email.as_deref().map(crate::render::safe);
+    if let (Some(email), Some(confirm)) = (&email, confirm) {
+        if !confirm(email) {
+            let revoked = agent()
+                .post(format!("{server}/v1/logout"))
+                .header("Authorization", format!("Bearer {}", e.token))
+                .header("x-wend-machine", machine_id()?)
+                .send_empty();
+            match revoked {
+                Ok(r) if r.status().is_success() || r.status() == 401 => println!(
+                    "not logged in: the new device was removed again and your existing login is unchanged"
+                ),
+                _ => println!(
+                    "not logged in, but the new device {} could not be removed: revoke it from the devices page or with `wend devices revoke {}`",
+                    e.device_id, e.device_id
+                ),
+            }
+            return Ok(());
+        }
+    }
     write_private(
-        &path,
+        path,
         serde_json::to_string_pretty(&Credentials {
-            server: server.clone(),
-            device_id: enrolled.device_id,
-            token: enrolled.token,
+            server: server.to_string(),
+            device_id: e.device_id,
+            token: e.token,
         })?
         .as_bytes(),
     )?;
-    println!(
-        "logged in to {server} as device {} ({device_name})",
-        enrolled.device_id
-    );
+    match &email {
+        Some(email) => {
+            println!("logged in as {email} on {server}");
+            println!("this machine is device {} ({device_name})", e.device_id);
+        }
+        None => println!(
+            "logged in to {server} as device {} ({device_name})",
+            e.device_id
+        ),
+    }
     println!("next: `wend sync --dry-run` to see what would be uploaded");
     Ok(())
 }
@@ -871,6 +941,89 @@ pub fn write_new(root: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One request on a local port: its request line and headers, answered
+    /// with an empty 204.
+    fn one_request_server() -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut head = String::new();
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                head.push_str(&line);
+                line.clear();
+            }
+            let _ = reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+            let _ = tx.send(head);
+        });
+        (url, rx)
+    }
+
+    #[test]
+    fn declining_the_account_revokes_the_new_device_and_keeps_the_old_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        std::fs::write(
+            &path,
+            r#"{"server":"https://old","device_id":1,"token":"old"}"#,
+        )
+        .unwrap();
+        let (server, seen) = one_request_server();
+        let enrolled = Enrolled {
+            device_id: 5,
+            token: "wend_dev_new".into(),
+            email: Some("ada@x.io".into()),
+        };
+        let asked = std::cell::RefCell::new(None);
+        let no = |email: &str| {
+            *asked.borrow_mut() = Some(email.to_string());
+            false
+        };
+        finish_login(&server, "laptop", enrolled, &path, Some(&no)).unwrap();
+        assert_eq!(asked.borrow().as_deref(), Some("ada@x.io"));
+        let head = seen.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(head.starts_with("POST /v1/logout "), "{head}");
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("authorization: bearer wend_dev_new"),
+            "{head}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"server":"https://old","device_id":1,"token":"old"}"#,
+            "the existing login is untouched"
+        );
+    }
+
+    #[test]
+    fn accepting_or_an_older_server_writes_the_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        let yes = |_: &str| true;
+        let e = Enrolled {
+            device_id: 5,
+            token: "t5".into(),
+            email: Some("ada@x.io".into()),
+        };
+        finish_login("https://s", "laptop", e, &path, Some(&yes)).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("\"t5\""));
+        // No email (older server): nothing is asked even at a terminal.
+        let never = |_: &str| -> bool { panic!("asked without an email") };
+        let e = Enrolled {
+            device_id: 6,
+            token: "t6".into(),
+            email: None,
+        };
+        finish_login("https://s", "laptop", e, &path, Some(&never)).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("\"t6\""));
+    }
 
     #[test]
     fn the_machine_id_is_made_once_and_kept() {
