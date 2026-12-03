@@ -1,0 +1,53 @@
+# Why is this line here
+
+Code review often ends in "why is it like this?" The commit message rarely says. `wend why` answers from the agent session that actually wrote the line: what you asked for, and what the agent said just before it made the edit.
+
+Run it inside the repository, with a file path relative to where you are and a line number:
+
+```bash
+wend why retry.rs:1
+```
+
+```text
+written in session d4e5f6a7-4444-4ddd-8ddd-000000000004 (you, 2026-11-01)  [claude|services] Add a retry budget
+  asked: add a retry budget of seven, the payment provider rate limits us
+  agent, before the edit: Seven retries with a 250 ms backoff keeps us under the provider limit.
+  edited: /work/services/billing/retry.rs
+  read it: wend show d4e5f6a7-4444-4ddd-8ddd-000000000004
+git blame: Ada, 2026-11-01 (commit 03921f5067)
+```
+
+The directory prefix in the `edited:` line is shortened here, since it depends on where the sample repository was. The answer has four parts: the session that wrote the line, the message that asked for it, what the agent said before the edit, and the plain `git blame` author and commit as a cross-check.
+
+## How it works
+
+`git blame` finds the commit that last touched the line. wend then takes the lines that commit added around your target, at most 200, and compares them with the edits Claude Code made in your sessions (the `Edit` and `Write` tool calls). A session counts as the writer only when it wrote the same lines in this repository before the commit.
+
+If no session explains the line, wend says so, and still shows blame's author and date:
+
+```text
+no session you can see in wend wrote this line
+```
+
+Edits made by Codex and opencode are not traced yet, so lines they wrote come back as no record.
+
+## Where it looks
+
+| Flag | What it does |
+|---|---|
+| (none) | Your local index, plus your wend cloud and every team you are in, when you are logged in. |
+| `--local` | Only this machine's index, even when logged in. |
+| `--team NAME` | Only that team's shared sessions. |
+| `--json` | Machine-readable output, used by the `wend-why` skill. |
+
+`wend why` fails with a clear error if the file does not exist or the line is outside the file, because there is nothing for blame to look at.
+
+## What leaves your machine
+
+With the default local lookup, nothing. When you are logged in, the question is also asked of the cloud and your teams. What is sent is a set of 64-bit hashes of the lines around the target, hashes of the file's path inside the repository and of your checkout's folder, the commit time, and the repository's fingerprint (its root commit and remotes, the same fingerprint `wend sync` uploads). Never code, never file names.
+
+Lines that look like secrets are never hashed. When the target line is one of them, `wend why` sends nothing and tells you so.
+
+## Use it from an agent
+
+The `wend-why` skill runs `wend why` and `wend search` for you when you ask an agent "why did we choose X?", and cites each session it used. See [Claude Code plugin](#claude-code-plugin) and [Codex and opencode](#codex-and-opencode).
