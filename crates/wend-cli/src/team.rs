@@ -14,7 +14,7 @@ use wend_core::{config, remote};
 
 use crate::cli::TeamAction;
 use crate::cloud::{self, Client, CloudSession, ServerError, Shown};
-use crate::render::safe;
+use crate::render::{safe, shell_quote};
 use crate::sync;
 
 fn say(line: &str) {
@@ -253,6 +253,16 @@ impl Teams {
     }
 }
 
+/// The argument a printed command should name: the id the server returned
+/// (`wend team add` and `wend unshare` take ids), else the quoted name.
+fn id_arg(made: &Value, name: &str) -> String {
+    match made.get("id") {
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::String(s)) => shell_quote(s),
+        _ => shell_quote(name),
+    }
+}
+
 fn accept_hint(p: &PendingForMe) -> String {
     format!(
         "{} added you to {}; run `wend team accept`",
@@ -348,9 +358,10 @@ pub fn run(action: TeamAction) -> Result<()> {
     let client = Client::load()?;
     match action {
         TeamAction::Create { name } => {
-            client.post_json::<Value>("/v1/teams", &json!({ "name": name }))?;
+            let made = client.post_json::<Value>("/v1/teams", &json!({ "name": name }))?;
             say(&format!(
-                "created team {name}; add people with `wend team add {name} <email>`"
+                "created team {name}; add people with `wend team add {} <email>`",
+                id_arg(&made, &name)
             ));
         }
         TeamAction::Add { args } => {
@@ -741,15 +752,16 @@ fn share_folder(team: Option<String>, yes: bool) -> Result<()> {
         println!("nothing shared");
         return Ok(());
     }
-    client
+    let made = client
         .post_json::<Value>(
             &format!("/v1/teams/{}/shares", seg(&t.id)),
             &json!({ "name": name, "folder": folder }),
         )
         .map_err(sync_hint)?;
     say(&format!(
-        "shared folder {name} with {}; `wend unshare {name}` stops it",
-        t.name
+        "shared folder {name} with {}; `wend unshare {}` stops it",
+        t.name,
+        id_arg(&made, &name)
     ));
     Ok(())
 }
@@ -813,13 +825,14 @@ pub fn share(team: Option<String>, yes: bool, folder: bool) -> Result<()> {
         println!("nothing shared");
         return Ok(());
     }
-    client.post_json::<Value>(
+    let made = client.post_json::<Value>(
         &format!("/v1/teams/{}/shares", seg(&t.id)),
         &json!({ "name": name, "root_commit": root_commit, "remotes": remotes }),
     )?;
     say(&format!(
-        "shared {name} with {}; `wend unshare {name}` stops it",
-        t.name
+        "shared {name} with {}; `wend unshare {}` stops it",
+        t.name,
+        id_arg(&made, &name)
     ));
     Ok(())
 }
@@ -1294,13 +1307,13 @@ fn refuse_fork(all: &Teams, found: &Found) -> Result<()> {
     if all.me.as_deref() == Some(found.member_email.as_str()) {
         bail!(
             "this is your own session; resume it with `wend resume {}`",
-            s.session_id
+            shell_quote(&s.session_id)
         );
     }
     if s.source == "opencode" {
         bail!(
             "rehydrate is not supported for opencode; `wend show {}` reads it",
-            s.session_id
+            shell_quote(&s.session_id)
         );
     }
     if s.session_id.starts_with("agent-") {
@@ -1315,12 +1328,15 @@ fn refuse_fork(all: &Teams, found: &Found) -> Result<()> {
             .get("member")
             .and_then(Value::as_str)
             .map_or("a teammate".to_string(), |m| all.who(m).to_string());
-        bail!("this is a fork of {whose}'s {origin}; resume that one with `wend resume {origin}`");
+        bail!(
+            "this is a fork of {whose}'s {origin}; resume that one with `wend resume {}`",
+            shell_quote(origin)
+        );
     }
     // Without the sync lock a background sync could upload the fork before
     // its ledger entry exists.
     if cfg!(not(unix)) {
-        bail!("forking a teammate's session needs the sync lock, which this platform lacks; fork it on macOS or Linux, or read it with `wend show {}`", s.session_id);
+        bail!("forking a teammate's session needs the sync lock, which this platform lacks; fork it on macOS or Linux, or read it with `wend show {}`", shell_quote(&s.session_id));
     }
     Ok(())
 }

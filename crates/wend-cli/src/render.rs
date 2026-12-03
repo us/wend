@@ -92,6 +92,101 @@ pub fn safe(s: &str) -> String {
         .collect()
 }
 
+/// Quote `s` for a command line printed for the user to copy: PowerShell
+/// (the default shell) on Windows, a POSIX shell elsewhere.
+pub fn shell_quote(s: &str) -> String {
+    quote_for(s, cfg!(windows))
+}
+
+/// It stays bare only when every character is plainly inert; anything else
+/// (spaces, `$`, backticks, quotes, `;`, `&`, `,`, globs, `~`, a leading
+/// `@`, non-ASCII) is single-quoted, so a team name, email, path or id
+/// never runs as code. POSIX writes `'` as `'\''`; PowerShell doubles it,
+/// and also the curly single quotes it treats the same way.
+fn quote_for(s: &str, powershell: bool) -> String {
+    let inert = !s.is_empty()
+        && !s.starts_with('@')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-./:@+".contains(c));
+    if inert {
+        return s.to_string();
+    }
+    let mut out = String::from("'");
+    for c in s.chars() {
+        match c {
+            '\'' if !powershell => out.push_str(r"'\''"),
+            '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' if powershell => {
+                out.push(c);
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+#[cfg(test)]
+mod quote_tests {
+    use super::{quote_for, shell_quote};
+
+    // Harmless payloads only: the shell test runs them if quoting breaks.
+    const HOSTILE: &[&str] = &[
+        "x$(touch canary)'\"",
+        "a`touch canary`@x.io",
+        "it's; touch canary && echo $HOME | cat > canary",
+        "*",
+        "~root",
+        "",
+        "!!",
+        "line\nbreak",
+    ];
+
+    #[test]
+    fn plain_values_stay_bare_and_the_rest_is_quoted() {
+        assert_eq!(shell_quote("core"), "core");
+        assert_eq!(shell_quote("ada@x.io"), "ada@x.io");
+        assert_eq!(shell_quote("/w/proj-1/sub_2"), "/w/proj-1/sub_2");
+        assert_eq!(shell_quote("7242d5ee-3e5c"), "7242d5ee-3e5c");
+        assert_eq!(quote_for("x$(touch p)'\"", false), r#"'x$(touch p)'\''"'"#);
+        assert_eq!(shell_quote("a,b"), "'a,b'");
+        assert_eq!(shell_quote("@x"), "'@x'");
+        for h in HOSTILE {
+            assert!(shell_quote(h).starts_with('\''), "{h}");
+        }
+    }
+
+    #[test]
+    fn powershell_doubles_every_single_quote_it_knows() {
+        assert_eq!(quote_for("core", true), "core");
+        assert_eq!(quote_for("x$(touch p)'\"", true), r#"'x$(touch p)''"'"#);
+        assert_eq!(
+            quote_for("a\u{2019}; touch p", true),
+            "'a\u{2019}\u{2019}; touch p'"
+        );
+        assert_eq!(quote_for("it's", false), r"'it'\''s'");
+        assert_eq!(quote_for("a`b $c", true), "'a`b $c'");
+    }
+
+    /// The real shell reads every quoted value back as the same single
+    /// argument, and nothing in it runs (no canary file appears).
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_reads_the_quoted_value_back_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        for h in HOSTILE {
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("printf %s {}", shell_quote(h)))
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), *h, "{h}");
+        }
+        assert!(!dir.path().join("canary").exists());
+    }
+}
+
 #[cfg(test)]
 mod safe_tests {
     use super::safe;

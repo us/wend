@@ -13,7 +13,7 @@ use wend_core::search::SearchFilters;
 use wend_core::why::{line_hash, order, path_hash, root_hash, WhyHit, WhyQuery};
 
 use crate::cloud::{self, Client};
-use crate::render::safe;
+use crate::render::{safe, shell_quote};
 use crate::{sync, team};
 
 /// At most this many hunk lines are hashed.
@@ -460,6 +460,10 @@ pub(crate) struct Found {
     member: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     team: Option<String>,
+    /// The team's id, for the printed `wend show --team` (names can be
+    /// anything; ids are plain).
+    #[serde(skip)]
+    team_id: Option<String>,
     /// Wrote the target line, in this repository, at or before the commit:
     /// the only hit that may be called the writer.
     confirmed: bool,
@@ -517,6 +521,7 @@ fn ask(req: &Request, team: Option<&str>, local: bool) -> Result<Answers> {
                         from: "local",
                         member: None,
                         team: None,
+                        team_id: None,
                         confirmed: false,
                     });
                 }
@@ -557,6 +562,7 @@ fn ask_cloud(req: &Request, team: Option<&str>, a: &mut Answers) -> Result<()> {
                 from: "cloud",
                 member: None,
                 team: None,
+                team_id: None,
                 confirmed: false,
             })),
             Err(e) => a.warnings.push(format!("your cloud not searched: {e:#}")),
@@ -576,6 +582,7 @@ fn ask_cloud(req: &Request, team: Option<&str>, a: &mut Answers) -> Result<()> {
                 } else {
                     h.team
                 }),
+                team_id: Some(id.clone()),
                 confirmed: false,
             })),
             Err(e) => a.warnings.push(format!("team {name} not searched: {e:#}")),
@@ -649,8 +656,13 @@ fn who<'a>(f: &'a Found, me: Option<&str>) -> &'a str {
 /// How to read the session: `wend show <id>` plus the team flags.
 fn show_cmd(f: &Found) -> String {
     match (&f.team, &f.member) {
-        (Some(t), Some(m)) => format!("wend show {} --team {t} --member {m}", f.hit.session_id),
-        _ => format!("wend show {}", f.hit.session_id),
+        (Some(t), Some(m)) => format!(
+            "wend show {} --team {} --member {}",
+            shell_quote(&f.hit.session_id),
+            shell_quote(f.team_id.as_ref().unwrap_or(t)),
+            shell_quote(m)
+        ),
+        _ => format!("wend show {}", shell_quote(&f.hit.session_id)),
     }
 }
 
@@ -1039,6 +1051,7 @@ mod tests {
             },
             member: member.map(str::to_string),
             team: member.map(|_| "core".to_string()),
+            team_id: None,
             confirmed: false,
         }
     }
@@ -1103,6 +1116,15 @@ mod tests {
                 && written.contains("before the edit: Streams keep order")
         );
         assert!(written.contains("wend show s1 --team core --member alice@x.io"));
+        // A hostile team name never reaches the line (its id does), and a
+        // hostile email is one quoted word.
+        let mut odd = found("s1", true, 3, Some("a$(touch canary)@x.io"));
+        odd.team = Some("x$(touch canary)'\"".into());
+        odd.team_id = Some("7".into());
+        assert_eq!(
+            show_cmd(&odd),
+            "wend show s1 --team 7 --member 'a$(touch canary)@x.io'"
+        );
         assert!(
             written.contains("s2 (you,"),
             "the caller's own share reads as you: {written}"

@@ -99,7 +99,10 @@ fn a_folder_share_previews_asks_and_sends_only_the_folder() {
     assert!(stdout.contains("Share 12 sessions (claude 12, codex 0, opencode 0) started in"));
     assert!(stdout.contains("includes sessions in:") && stdout.contains("/api (2)"));
     assert!(stdout.contains("1 older sessions cannot be covered (no recorded folder)"));
-    assert!(stdout.contains("shared folder proj with core"), "{stdout}");
+    assert!(
+        stdout.contains("shared folder proj with core; `wend unshare 9` stops it"),
+        "{stdout}"
+    );
 
     let seen = seen.lock().unwrap();
     let create = seen

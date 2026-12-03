@@ -955,12 +955,13 @@ fn print_resume(sess: &SessionRef) {
 /// session is rooted in its original working directory.
 fn resume_command(sess: &SessionRef) -> String {
     let resume_cmd = match sess.source.as_str() {
-        "codex" => format!("codex resume {}", sess.session_id),
-        "opencode" => format!("opencode run --session {}", sess.session_id),
-        _ => format!("claude --resume {}", sess.session_id),
+        "codex" => "codex resume",
+        "opencode" => "opencode run --session",
+        _ => "claude --resume",
     };
+    let resume_cmd = format!("{resume_cmd} {}", render::shell_quote(&sess.session_id));
     render::safe(&match &sess.project_path {
-        Some(cwd) => format!("cd {} && {resume_cmd}", shell_quote(cwd)),
+        Some(cwd) => format!("cd {} && {resume_cmd}", render::shell_quote(cwd)),
         None => resume_cmd,
     })
 }
@@ -1154,18 +1155,6 @@ fn opt_num(n: Option<i64>) -> String {
     n.map(|v| v.to_string()).unwrap_or_else(|| "?".to_string())
 }
 
-/// Minimal shell quoting for the emitted `cd` command.
-fn shell_quote(s: &str) -> String {
-    if s.is_empty()
-        || s.chars()
-            .any(|c| c.is_whitespace() || "'\"\\$`".contains(c))
-    {
-        format!("'{}'", s.replace('\'', "'\\''"))
-    } else {
-        s.to_string()
-    }
-}
-
 /// Initialize tracing to **stderr** (stdout is reserved for command output/JSON,
 /// so the skill and shell pipes stay clean).
 fn init_logging(verbose: u8) {
@@ -1232,6 +1221,21 @@ mod tests {
             "{line:?}"
         );
         assert!(line.ends_with("claude --resume 7242d5ee-3e5c-43aa-89e6-ce3b2754602c"));
+    }
+
+    #[test]
+    fn a_hostile_path_or_id_stays_one_quoted_word() {
+        let sess = wend_core::store::SessionRef {
+            pk: 0,
+            session_id: "s1;touch canary".into(),
+            source: "codex".into(),
+            project_path: Some("/w/a;touch canary&b".into()),
+            title: String::new(),
+        };
+        assert_eq!(
+            resume_command(&sess),
+            "cd '/w/a;touch canary&b' && codex resume 's1;touch canary'"
+        );
     }
 
     #[test]

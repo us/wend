@@ -87,7 +87,7 @@ pub fn devices(action: Option<DevicesAction>) -> Result<()> {
                 .map_err(unsupported("wend devices add"))?;
             say(&format!(
                 "On the new machine run\n  wend login --server {} --enroll\nand paste this token when it asks (it works once, for 10 minutes):",
-                client.server
+                crate::render::shell_quote(&client.server)
             ));
             say(&minted.token);
         }
