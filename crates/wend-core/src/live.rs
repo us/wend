@@ -10,12 +10,13 @@
 
 use crate::error::Result;
 use crate::index::{
-    assemble, assemble_codex, discover_codex, discover_top_level, opencode, Sources,
+    assemble, assemble_codex, discover_codex, discover_top_level, opencode, AssembledSession,
+    Sources,
 };
 use crate::model::MessageRecord;
 use crate::parser::codex::parse_codex_file;
 use crate::parser::parse_file;
-use crate::store::FileStat;
+use crate::store::{FileStat, SearchFilters};
 use serde::Serialize;
 
 /// One session that matched, with the most recent matching message as context.
@@ -65,27 +66,45 @@ fn last_match<'a>(
         .find(|m| match_terms(&m.fts_text, terms))
 }
 
-/// Scan one assembled session into a hit. `source`, `title`, `project` and
-/// `session_id` come from the assembled session; the snippet is the last
-/// matching message.
+/// The session-level filters, the same rules the indexed path applies in SQL
+/// (`SearchFilters::session_sql`): project is a case-insensitive substring of
+/// the project path or name, `since_ms` compares the session's last message,
+/// and `paths` keeps only the listed files.
+fn session_passes(s: &AssembledSession, f: &SearchFilters) -> bool {
+    let project_ok = f.project.as_deref().is_none_or(|want| {
+        let want = want.to_lowercase();
+        [&s.project_path, &s.project_name]
+            .iter()
+            .any(|v| v.as_deref().unwrap_or("").to_lowercase().contains(&want))
+    });
+    let since_ok = f
+        .since_ms
+        .is_none_or(|since| s.last_ts.is_some_and(|t| t >= since));
+    let path_ok = f.paths.as_ref().is_none_or(|p| p.contains(&s.file_path));
+    project_ok && since_ok && path_ok
+}
+
+/// Scan one assembled session into a hit: `None` when the session is
+/// filtered out or no message matches. The snippet is the last matching
+/// message.
 fn hit_for(
     source: &str,
-    session_id: String,
-    title: String,
-    project: String,
-    messages: &[MessageRecord],
+    session: AssembledSession,
     terms: &[String],
-    role: Option<&str>,
+    filters: &SearchFilters,
 ) -> Option<LiveHit> {
-    let m = last_match(messages, terms, role)?;
+    if !session_passes(&session, filters) {
+        return None;
+    }
+    let m = last_match(&session.messages, terms, filters.role.as_deref())?;
     Some(LiveHit {
         source: source.to_string(),
-        session_id,
-        title,
-        project,
         role: m.role.clone().unwrap_or_default(),
         snippet: one_line(&m.fts_text, 200),
         ts: m.ts,
+        session_id: session.session_id,
+        title: session.title,
+        project: session.project_name.unwrap_or_default(),
     })
 }
 
@@ -97,15 +116,14 @@ fn dummy_stat() -> FileStat {
 }
 
 /// Search the raw transcripts: Claude files, Codex rollout logs, and the
-/// opencode database (read-only, no wend index involved). `role` (`"user"` /
-/// `"assistant"`) and `source` (`"claude"` / `"codex"` / `"opencode"`)
-/// restrict the scan. Returns at most `limit` hits, newest first.
+/// opencode database (read-only, no wend index involved). Every field of
+/// `filters` applies, as in the indexed search. Returns at most `limit` hits,
+/// newest first.
 pub fn search_live(
     sources: &Sources,
     query: &str,
     limit: usize,
-    role: Option<&str>,
-    source: Option<&str>,
+    filters: &SearchFilters,
 ) -> Result<Vec<LiveHit>> {
     use rayon::prelude::*;
 
@@ -113,7 +131,7 @@ pub fn search_live(
     if terms.is_empty() {
         return Ok(Vec::new());
     }
-    let want = |name: &str| source.is_none_or(|s| s == name);
+    let want = |name: &str| filters.source.as_deref().is_none_or(|s| s == name);
 
     let mut hits = Vec::new();
 
@@ -129,15 +147,7 @@ pub fn search_live(
                     .and_then(|p| p.file_name())
                     .map(|s| s.to_string_lossy().into_owned());
                 let session = assemble(parsed, file_path, session_id, dummy_stat(), fallback);
-                hit_for(
-                    "claude",
-                    session.session_id,
-                    session.title,
-                    session.project_name.unwrap_or_default(),
-                    &session.messages,
-                    &terms,
-                    role,
-                )
+                hit_for("claude", session, &terms, filters)
             })
             .collect();
         hits.append(&mut claude);
@@ -154,15 +164,7 @@ pub fn search_live(
                     .and_then(|p| p.file_name())
                     .map(|s| s.to_string_lossy().into_owned());
                 let session = assemble_codex(parsed, file_path, dummy_stat(), fallback);
-                hit_for(
-                    "codex",
-                    session.session_id,
-                    session.title,
-                    session.project_name.unwrap_or_default(),
-                    &session.messages,
-                    &terms,
-                    role,
-                )
+                hit_for("codex", session, &terms, filters)
             })
             .collect();
         hits.append(&mut codex);
@@ -171,15 +173,7 @@ pub fn search_live(
     if want("opencode") {
         if let Some(db) = sources.opencode_db {
             for session in opencode::read_opencode_sessions(db)? {
-                if let Some(hit) = hit_for(
-                    "opencode",
-                    session.session_id,
-                    session.title,
-                    session.project_name.unwrap_or_default(),
-                    &session.messages,
-                    &terms,
-                    role,
-                ) {
+                if let Some(hit) = hit_for("opencode", session, &terms, filters) {
                     hits.push(hit);
                 }
             }
