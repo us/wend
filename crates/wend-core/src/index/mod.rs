@@ -15,7 +15,7 @@ use std::time::UNIX_EPOCH;
 pub mod opencode;
 
 /// Characters kept when a session is titled by its first typed prompt.
-const TITLE_CHARS: usize = 100;
+const TITLE_CHARS: usize = 200;
 
 /// A fully parsed session ready to persist.
 #[derive(Debug)]
@@ -581,13 +581,20 @@ pub fn index_opencode(
     Ok(stats)
 }
 
+/// `s` on one line. Over `n` characters it ends after a whole word with "…";
+/// a word longer than half the line is split.
 fn one_line(s: &str, n: usize) -> String {
     let joined = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if joined.chars().count() <= n {
-        joined
-    } else {
-        joined.chars().take(n).collect()
+        return joined;
     }
+    // One more than fits beside the "…": a space there means the last word is whole.
+    let head: String = joined.chars().take(n).collect();
+    let cut = match head.rfind(' ') {
+        Some(i) if head[..i].chars().count() >= n / 2 => &head[..i],
+        _ => head.char_indices().last().map_or("", |(i, _)| &head[..i]),
+    };
+    format!("{}…", cut.trim_end_matches([' ', ',', ';', ':']))
 }
 
 fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
@@ -601,6 +608,17 @@ fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
 #[cfg(test)]
 mod subagent_tests {
     use super::*;
+
+    #[test]
+    fn a_long_title_ends_after_a_whole_word() {
+        assert_eq!(one_line("fix  the\nbuild", 13), "fix the build");
+        assert_eq!(one_line("fix the build now", 13), "fix the…");
+        assert_eq!(one_line("fix the build now", 14), "fix the build…");
+        assert_eq!(one_line("read this, then that", 12), "read this…");
+        // No space to cut at: split, and never inside a character.
+        assert_eq!(one_line("şşşşşşşşşşşş", 6), "şşşşş…");
+        assert_eq!(one_line("a şşşşşşşşşşşş", 8), "a şşşşş…");
+    }
 
     #[test]
     fn session_id_of_agrees_with_the_index() {
