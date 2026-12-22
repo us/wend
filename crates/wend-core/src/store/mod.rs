@@ -1168,7 +1168,8 @@ impl Store {
 /// incremental index does not re-parse for it: that would drop the chunks and
 /// vectors keyed to every session (`wend index` does it on purpose).
 /// 2: titles from the first typed prompt, attachments marked `is_meta`.
-pub const PARSER_VERSION: i64 = 2;
+/// 3: such a title keeps up to 200 characters and ends after a whole word.
+pub const PARSER_VERSION: i64 = 3;
 
 /// Build a [`SearchHit`] from a search row (columns in the shared select order).
 fn hit_from_row(r: &rusqlite::Row) -> rusqlite::Result<SearchHit> {
