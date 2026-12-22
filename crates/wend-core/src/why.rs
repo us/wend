@@ -101,13 +101,43 @@ pub fn relative_file(file: &str, project: Option<&str>) -> String {
 /// reminders), Claude Code's `Caveat:` preambles, skill bodies and system
 /// notifications the harness writes into the user turn. Rows parsed with
 /// Claude Code's `isMeta` flag are marked by the flag too; this catches the
-/// known kinds in rows indexed before the flag was read.
+/// known kinds in rows indexed before the flag was read. A message that is one
+/// `<pasted_content>` is the user's own.
 pub fn is_meta_text(text: &str) -> bool {
     let t = text.trim();
-    (t.starts_with('<') && t.ends_with('>'))
+    (t.starts_with('<') && t.ends_with('>') && !t.starts_with("<pasted_content"))
         || t.starts_with("Caveat:")
         || t.starts_with("Base directory for this skill:")
         || t.starts_with("[SYSTEM NOTIFICATION")
+}
+
+/// Harness traffic in the user turn that carries no tag or flag of its own.
+pub fn is_injected_text(t: &str) -> bool {
+    const INJECTED: [&str; 5] = [
+        "Another Claude session sent a message",
+        "Stop hook feedback",
+        "Command running in background",
+        "This session is being continued",
+        "Caveat: The messages below were generated",
+    ];
+    INJECTED.iter().any(|p| t.starts_with(p)) || t.contains("idle_notification")
+}
+
+/// `text` with the `<pasted_content>` tags Claude Code puts around a paste
+/// taken out, and the pasted words kept.
+pub fn without_paste_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((at, end)) = ["<pasted_content", "</pasted_content"]
+        .iter()
+        .filter_map(|tag| rest.find(tag))
+        .min()
+        .and_then(|at| Some((at, at + rest[at..].find('>')?)))
+    {
+        out.push_str(&rest[..at]);
+        rest = &rest[end + 1..];
+    }
+    out + rest
 }
 
 /// The text blocks of a message, joined by newlines and trimmed.

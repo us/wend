@@ -41,6 +41,7 @@
 use crate::error::Result;
 use crate::model::Block;
 use crate::store::{NewCase, Store, TurnRow};
+use crate::why::is_injected_text;
 
 /// Characters of the user's own preceding message kept for thread context.
 const PREV_USER_CHARS: usize = 600;
@@ -123,14 +124,7 @@ fn spoken_user_text(row: &TurnRow) -> Option<String> {
     // not start with '<', so the check above misses them — 459 of 8,037 cases in
     // a real library turned out to be these, i.e. 5.7% of the "reactions" were
     // one agent talking to another.
-    const INJECTED: [&str; 5] = [
-        "Another Claude session sent a message",
-        "Stop hook feedback",
-        "Command running in background",
-        "This session is being continued",
-        "Caveat: The messages below were generated",
-    ];
-    if INJECTED.iter().any(|p| t.starts_with(p)) || t.contains("idle_notification") {
+    if is_injected_text(t) {
         return None;
     }
     let cleaned = clean(t);

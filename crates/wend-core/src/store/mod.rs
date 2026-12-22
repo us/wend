@@ -118,6 +118,10 @@ pub struct MessageRow {
     pub role: Option<String>,
     pub ts: Option<i64>,
     pub content_json: String,
+    /// Text the harness wrote (hook output, skill bodies, reminders), not
+    /// something the user or the assistant said. Absent from older servers.
+    #[serde(default)]
+    pub is_meta: bool,
 }
 
 /// A lightweight session summary, for the topology view.
@@ -289,10 +293,7 @@ impl Store {
             .optional()? // None when no prior row
             .flatten(); // collapse no-row / NULL-value into None
         let custom_title = s.custom_title.clone().or(existing_custom);
-        let title = custom_title
-            .clone()
-            .or_else(|| s.ai_title.clone())
-            .unwrap_or_default();
+        let title = custom_title.clone().unwrap_or_else(|| s.title.clone());
 
         tx.execute(
             "DELETE FROM sessions WHERE file_path=?1",
@@ -583,7 +584,8 @@ impl Store {
     }
 
     /// Raw title/alias search over `sessions_fts` (best-first). One row per
-    /// session already (titles are session-level). `line_no` is 0.
+    /// session already (titles are session-level). `line_no` is 0. A session
+    /// named only by its first prompt is left to the body search.
     pub fn search_titles_raw(
         &self,
         match_query: &str,
@@ -601,7 +603,8 @@ impl Store {
                     s.last_ts, COALESCE(s.file_path,'')
              FROM sessions_fts
              JOIN sessions s ON s.id = sessions_fts.rowid
-             WHERE sessions_fts MATCH ?1{filter_sql}
+             WHERE sessions_fts MATCH ?1
+               AND COALESCE(s.ai_title, s.custom_title) IS NOT NULL{filter_sql}
              ORDER BY rank
              LIMIT ?2",
         ))?;
@@ -616,7 +619,7 @@ impl Store {
     /// Load a session's messages in line order (for `show`/`export`).
     pub fn session_messages(&self, session_pk: i64) -> Result<Vec<MessageRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT line_no, type, role, ts, COALESCE(content_json,'[]')
+            "SELECT line_no, type, role, ts, COALESCE(content_json,'[]'), COALESCE(is_meta,0)
              FROM messages WHERE session_fk=?1 ORDER BY line_no",
         )?;
         let rows = stmt.query_map(params![session_pk], |r| {
@@ -626,6 +629,7 @@ impl Store {
                 role: r.get(2)?,
                 ts: r.get(3)?,
                 content_json: r.get(4)?,
+                is_meta: r.get(5)?,
             })
         })?;
         let mut out = Vec::new();
@@ -1159,8 +1163,12 @@ impl Store {
     }
 }
 
-/// Bump when the parser's output shape changes (forces a re-parse on next index).
-pub const PARSER_VERSION: i64 = 1;
+/// Bump when the parser's output changes. Recorded per file in
+/// `session_files`, so a caller can find what an older parser wrote. An
+/// incremental index does not re-parse for it: that would drop the chunks and
+/// vectors keyed to every session (`wend index` does it on purpose).
+/// 2: titles from the first typed prompt, attachments marked `is_meta`.
+pub const PARSER_VERSION: i64 = 2;
 
 /// Build a [`SearchHit`] from a search row (columns in the shared select order).
 fn hit_from_row(r: &rusqlite::Row) -> rusqlite::Result<SearchHit> {

@@ -922,3 +922,107 @@ fn chunk_vectors_honour_the_session_filters() {
         "ended before the cutoff"
     );
 }
+
+/// Index one Claude Code transcript made of these lines.
+fn index_lines(store: &mut Store, lines: &[serde_json::Value]) {
+    let dir = tempfile::tempdir().unwrap();
+    let proj = dir.path().join("-w-proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(proj.join("s1.jsonl"), text).unwrap();
+    index_all(store, dir.path(), false).unwrap();
+}
+
+fn typed(text: &str) -> serde_json::Value {
+    serde_json::json!({"type":"user","message":{"role":"user","content":text}})
+}
+
+fn title_of(lines: &[serde_json::Value]) -> String {
+    let mut store = Store::open_in_memory().unwrap();
+    index_lines(&mut store, lines);
+    store.find_sessions("s1", 1).unwrap()[0].title.clone()
+}
+
+/// A headless or short Claude Code session: a hook speaks first, and no
+/// `ai-title` line is ever written.
+#[test]
+fn a_session_without_a_title_line_is_titled_by_its_first_typed_prompt() {
+    let hook = serde_json::json!({"type":"attachment",
+        "attachment":{"type":"hook_success","content":"You are running inside a wrapper."}});
+    let skill = serde_json::json!({"type":"user","isMeta":true,
+        "message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /s"}]}});
+    let command = typed("<command-name>/context</command-name>\n<command-args></command-args>");
+    let blocks = serde_json::json!({"type":"user","message":{"role":"user","content":[
+        {"type":"text","text":"[Image #1] List the teams,\n  then stop."}]}});
+    let untitled = [
+        hook,
+        command,
+        skill,
+        typed("[Request interrupted by user]"),
+        typed("[Image #1]"),
+        blocks,
+        typed("Second prompt"),
+    ];
+    assert_eq!(title_of(&untitled), "List the teams, then stop.");
+
+    // A title Claude Code wrote still wins, wherever its line is.
+    let mut titled = untitled.to_vec();
+    titled.push(serde_json::json!({"type":"ai-title","aiTitle":"Team list"}));
+    assert_eq!(title_of(&titled), "Team list");
+
+    // Pasted text is the user's own message; its wrapper is not.
+    let pasted =
+        typed("<pasted_content id=\"a1\">\nerror: no such table\n</pasted_content id=\"a1\">");
+    assert_eq!(title_of(&[pasted]), "error: no such table");
+
+    // Naming the tag is not pasting.
+    let named = typed("why is <pasted_content shown?");
+    assert_eq!(title_of(&[named]), "why is <pasted_content shown?");
+
+    // Nothing typed: no made-up title.
+    assert_eq!(title_of(&untitled[..5]), "");
+}
+
+/// A title taken from the prompt is the prompt: search ranks it as a message,
+/// never above other sessions as a title.
+#[test]
+fn a_title_taken_from_the_prompt_is_not_a_title_match() {
+    let mut store = Store::open_in_memory().unwrap();
+    index_lines(&mut store, &[typed("zebra crossing")]);
+    let titles = |s: &Store| {
+        s.search_titles_raw("zebra", 5, &SearchFilters::default())
+            .unwrap()
+            .len()
+    };
+    assert_eq!(titles(&store), 0);
+    let hits = search(&store, "zebra", 5, &SearchFilters::default(), 0).unwrap();
+    assert_eq!((hits.len(), hits[0].tier.as_str()), (1, "body"));
+
+    let pk = store.find_sessions("s1", 1).unwrap()[0].pk;
+    store.set_custom_title(pk, "zebra").unwrap();
+    assert_eq!(titles(&store), 1);
+}
+
+#[test]
+fn message_rows_say_which_text_nobody_typed() {
+    let mut store = Store::open_in_memory().unwrap();
+    index_lines(
+        &mut store,
+        &[
+            serde_json::json!({"type":"attachment",
+                "attachment":{"type":"skill_listing","content":"- commit"}}),
+            typed("Fix the header"),
+            typed("<pasted_content id=\"a1\">\nlog line\n</pasted_content id=\"a1\">"),
+            serde_json::json!({"type":"user","isMeta":true,
+                "message":{"role":"user","content":"Continue from where you left off."}}),
+        ],
+    );
+    let pk = store.find_sessions("s1", 1).unwrap()[0].pk;
+    let meta: Vec<bool> = store
+        .session_messages(pk)
+        .unwrap()
+        .iter()
+        .map(|m| m.is_meta)
+        .collect();
+    assert_eq!(meta, [true, false, false, true]);
+}
