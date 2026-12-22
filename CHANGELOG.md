@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2](https://github.com/us/wend/compare/v0.3.1...v0.3.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **core:** end a long session title after a whole word ([c608c22](https://github.com/us/wend/commit/c608c220276317fd013035994dbe2b1c2f44871b))
+
 ## [0.3.1](https://github.com/us/wend/compare/v0.3.0...v0.3.1) (2026-12-22)
 
 
