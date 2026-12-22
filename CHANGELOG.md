@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/us/wend/compare/v0.3.0...v0.3.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **core:** name untitled sessions by their first typed prompt ([d7f5079](https://github.com/us/wend/commit/d7f5079eed45d4e4439ce075cf83cc22a7aff498))
+
 ## [0.3.0](https://github.com/us/wend/compare/v0.2.0...v0.3.0) (2026-12-03)
 
 
