@@ -96,7 +96,9 @@ fn message_node(obj: &Value, ty: &str, line_no: usize, body: (String, Vec<Block>
             .get("isCompactSummary")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        is_meta: obj.get("isMeta").and_then(Value::as_bool).unwrap_or(false),
+        // Claude Code writes every attachment itself (hook output, the skill
+        // list, a mentioned file), and flags none of them with `isMeta`.
+        is_meta: ty == "attachment" || obj.get("isMeta").and_then(Value::as_bool).unwrap_or(false),
         blocks,
         fts_text,
     })
@@ -314,6 +316,21 @@ mod tests {
             Routed::Message(m) => {
                 assert_eq!(m.fts_text, "");
                 assert!(m.blocks.is_empty(), "empty content → no block");
+            }
+            other => panic!("expected message, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn attachments_are_marked_as_harness_text() {
+        let line = json!({
+            "type":"attachment","uuid":"at4","parentUuid":null,
+            "attachment":{"type":"hook_success","hookEvent":"SessionStart","content":"You are running inside a wrapper."}
+        });
+        match route(&line, 1) {
+            Routed::Message(m) => {
+                assert!(m.is_meta, "nobody typed a hook's output");
+                assert_eq!(m.fts_text, "You are running inside a wrapper.");
             }
             other => panic!("expected message, got {other:?}"),
         }

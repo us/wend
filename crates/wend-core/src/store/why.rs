@@ -9,7 +9,8 @@ use super::{schema, SearchFilters, Store};
 use crate::error::Result;
 use crate::model::Block;
 use crate::why::{
-    is_meta_text, key_cmp, order, path_qualifies, root_contains, Key, Span, WhyHit, WhyQuery,
+    is_meta_text, key_cmp, order, path_qualifies, root_contains, without_paste_tags, Key, Span,
+    WhyHit, WhyQuery,
 };
 
 pub(super) use crate::why::{is_meta_text as is_meta, text_of};
@@ -283,6 +284,7 @@ impl Store {
             if role != "user" || compact != 0 || meta {
                 continue;
             }
+            let text = without_paste_tags(&text).trim().to_string();
             if h.ask.is_none() {
                 let short = text.chars().count() < GO_AHEAD_CHARS;
                 h.ask = Some(text);

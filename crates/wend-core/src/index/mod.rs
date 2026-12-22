@@ -8,10 +8,14 @@ use crate::model::{
 use crate::parser::codex::{parse_codex_file, CodexFile};
 use crate::parser::parse_file;
 use crate::store::{FileStat, Store};
+use crate::why::{is_injected_text, is_meta_text, text_of, without_paste_tags};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 pub mod opencode;
+
+/// Characters kept when a session is titled by its first typed prompt.
+const TITLE_CHARS: usize = 100;
 
 /// A fully parsed session ready to persist.
 #[derive(Debug)]
@@ -71,6 +75,7 @@ pub fn assemble(
     let mut first_ts: Option<i64> = None;
     let mut last_ts: Option<i64> = None;
     let mut cwd: Option<String> = None;
+    let mut first_typed: Option<String> = None;
 
     let mut track = |ts: Option<i64>| {
         if let Some(ts) = ts {
@@ -87,6 +92,9 @@ pub fn assemble(
                     if let Some(c) = &m.cwd {
                         cwd = Some(c.clone());
                     }
+                }
+                if first_typed.is_none() {
+                    first_typed = typed_title(&m);
                 }
                 messages.push(m);
             }
@@ -114,9 +122,13 @@ pub fn assemble(
                 .map(|s| s.to_string_lossy().into_owned())
         })
         .or(fallback_name);
+    // Claude Code writes no title line for a headless or short session: it is
+    // named by the first thing the user typed. Only `title` gets it, so search
+    // still ranks those words as the message they are, not as a title.
     let title = custom_title
         .clone()
         .or_else(|| ai_title.clone())
+        .or(first_typed)
         .unwrap_or_default();
 
     AssembledSession {
@@ -139,6 +151,26 @@ pub fn assemble(
         file_mtime_ns: stat.mtime_ns,
         file_size: stat.size,
     }
+}
+
+/// The title a Claude Code message gives its session: its text on one line,
+/// capped, when the user typed it. Harness text, slash commands, a subagent's
+/// prompt and a message with no words of its own give none.
+fn typed_title(m: &MessageRecord) -> Option<String> {
+    if m.rec_type != "user" || m.is_meta || m.is_sidechain || m.is_compact_summary {
+        return None;
+    }
+    let text = text_of(&m.blocks);
+    if is_meta_text(&text) || is_injected_text(&text) {
+        return None;
+    }
+    let text = without_paste_tags(&text);
+    let mut t = text.trim_start();
+    while t.starts_with("[Image") {
+        t = t.split_once(']')?.1.trim_start();
+    }
+    let t = one_line(t, TITLE_CHARS);
+    (!t.is_empty() && !t.starts_with('<') && !t.starts_with("[Request interrupted")).then_some(t)
 }
 
 /// A Claude Code transcript's session id: its file stem.
@@ -403,7 +435,7 @@ pub fn assemble_codex(
                 last_ts = Some(last_ts.map_or(ts, |l: i64| l.max(ts)));
             }
             if first_user_text.is_none() && m.rec_type == "user" && !m.fts_text.is_empty() {
-                first_user_text = Some(one_line(&m.fts_text, 100));
+                first_user_text = Some(one_line(&m.fts_text, TITLE_CHARS));
             }
             messages.push(m);
         }
