@@ -1044,9 +1044,7 @@ fn print_transcript(
         println!("{h}");
     }
     if let Some(note) = note {
-        println!(
-            "  showing {note}  (--head N / --tail N / --range A:B / --count, or `export` for all)"
-        );
+        println!("  showing {note}  (--head N / --tail N / --range A:B / --count)");
     }
     for (i, c) in chunks[start..end].iter().enumerate() {
         say(&format!("\n[{}] {c}", start + i + 1));

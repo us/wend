@@ -32,7 +32,6 @@ Commands:
   web       Sign in to the wend cloud web app from this terminal: opens the browser, or prints the link over SSH or without a display
   sync      Scrub secrets from your Claude Code and Codex transcripts and upload them to wend cloud
   offload   Delete local Claude Code and Codex transcripts that wend cloud holds
-  export    Export a session to a file
   name      Give a session a custom alias (searchable)
   update    Fetch the newest release and install it over this binary
   doctor    Report index health, paths, and capabilities

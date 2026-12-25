@@ -54,7 +54,7 @@ wend show c3d4 --tail 1
   source: claude
   project: /work/payments-api
   4 messages
-  showing last 1 of 4  (--head N / --tail N / --range A:B / --count, or `export` for all)
+  showing last 1 of 4  (--head N / --tail N / --range A:B / --count)
 
 [4] ## assistant
 Streaming export is in place and the header row is unchanged.
