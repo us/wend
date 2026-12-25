@@ -52,7 +52,7 @@ wend show a1b2 --head 2
   source: claude
   project: /work/payments-api
   6 messages
-  showing first 2 of 6  (--head N / --tail N / --range A:B / --count, or `export` for all)
+  showing first 2 of 6  (--head N / --tail N / --range A:B / --count)
 
 [1] ## user
 make the stripe webhook idempotent, a retried delivery must never charge twice

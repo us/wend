@@ -399,6 +399,8 @@ pub enum Command {
         yes: bool,
     },
     /// Export a session to a file.
+    // Hidden until it does something.
+    #[command(hide = true)]
     Export {
         /// Session id (short UUID prefix accepted).
         id: String,
