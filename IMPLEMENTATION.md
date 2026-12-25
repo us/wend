@@ -1,5 +1,9 @@
 # Implementation Plan (buildable) — v2
 
+> Historical design document, written before the first release. It is kept for its
+> reasoning, not as a description of the product. For what wend does today, read the
+> [documentation](https://usxperiments.com/wend/).
+
 Granular, file-level build plan. Companion to `PLAN.md` (strategy/phases) and `ARCHITECTURE.md` (tech stack). This is the document you build from. Code/identifiers in English; grounded in two review iterations (5 agents + Codex each, web + real-corpus verified). ⚠ marks a correction.
 
 ---
@@ -225,7 +229,6 @@ Crates (pin at S0): `candle-core`/`candle-nn`/`candle-transformers` (0.10.x), `t
 | S6 (Ph7-lite) | release | `cargo dist`(axodotdev) binaries via zigbuild(universal2)+cross(musl); rcodesign **notarize** (no staple on bare binary); brew/curl | binary runs on clean no-toolchain machine |
 | S7 (fast-follow) | `embed` | semantic: candle(CLS,f32)+chunks+vec_chunks+RRF; musl job uses muslrust | hybrid beats keyword on labeled set |
 | S8 (fast-follow) | `plugin` | find skill + `/wend:search` command + hook; `claude plugin validate` | find fires on intended not generic; **`/wend:search` confirmed invokable** |
-Cloud (Ph9) parked.
 
 ---
 

@@ -1,7 +1,5 @@
 # Install
 
-These docs follow the next release (0.3.0). Until it ships, the cloud, team, why and filter commands need a build from main, so use the source install below for them.
-
 wend is a single binary for macOS, Linux and Windows. Pick the route that suits you; all three give you the same `wend` command.
 
 ## One-line installer

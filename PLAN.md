@@ -1,5 +1,9 @@
 # Claude Code Session History Tool — Implementation Plan (v3)
 
+> Historical design document, written before the first release. It is kept for its
+> reasoning, not as a description of the product. For what wend does today, read the
+> [documentation](https://usxperiments.com/wend/).
+
 A local-first, open-source Claude Code **skill + indexer CLI** to find, identify, retrieve, **recover (pre-compaction)**, and visualize the **relationship topology** of a developer's many past Claude Code sessions — from inside the terminal.
 
 > **Status: consensus reached (plan-loop, 3 iterations).** v1 premise (empty wedge) was false; v2 re-grounded on validation-first + topology; v3 fixed verified data-count errors, made the recovery/topology **data model** sufficient, added a **security** section. **Language committed: Rust** (single static binary — lightness/speed + zero packaging risk). **Name chosen: `wend`** (the earlier `recall` was dropped — 6+ collisions and a "memory" semantic clash; `wend` is free on crates.io/npm/GitHub with no similar tool).
@@ -52,7 +56,6 @@ Web GUI; real-time mirroring/remote control; multi-user teams (v1); LLM-eval pla
 - **Competitor teardown (network-blocked):** install FlineDev/Recall, samzong/Recall, cc-conversation-search; run against a **redacted copy** of the corpus offline; screenshot find/recover/topology/first-run/install friction; log any network attempts.
 - **Demand test (pre-registered bar):** 30-sec asciinema of the topology+recovery use-case on issues #26125/#27242 + r/ClaudeAI + HN. ⚠ Reframe (Codex): a 1–2 day test is a **kill switch, not proof** — *negative* signal stops us; *positive* signal only **permits a small MVP**. Pre-register the bar (e.g., ≥N unprompted comments describing the topology pain, OR a maintainer interested in an upstream contribution).
 - **Obsolescence check:** explicitly assess whether Anthropic is likely to ship native topology/recovery within ~2 quarters.
-- **WTP probe:** one-question sync-pricing poll (do not gate cloud on stars).
 - **Output:** `validation.md` go/no-go (non-build branch = contribute topology upstream).
 
 ## Phase 0 — Fixtures & deterministic minimizer (~1.5 days)
@@ -104,15 +107,14 @@ Web GUI; real-time mirroring/remote control; multi-user teams (v1); LLM-eval pla
 ## Phase 8 — Local semantic (~3 days, fast-follow)
 - Opt-in `--semantic`: **Candle (pure-Rust) + bge-small-en-v1.5 (f32, CLS pooling)** + `sqlite-vec` (static, via `rusqlite`); chunk-level vectors (~500-tok/15% overlap); RRF (k≈60); model downloaded on first run; explicit network-consent. (⚠ ONNX/`fastembed-rs` was rejected — breaks musl/portability; see ARCHITECTURE §3 and IMPLEMENTATION §7.)
 
-## Phase 9 — Hosted cloud sync (PAID) — PARKED, unvalidated
-- Sync is already free elsewhere (samzong) + DIY (git/syncthing); realistic conversion <1–2%; OSS user least monetizable. ⚠ Reframe: **encrypted content sync + uploaded client-side embeddings, NOT zero-knowledge semantic** (embedding-inversion leaks). Key mgmt unsolved (lost-key = lost-data). Project identity = ranked signals (git remote URL → root commit → repo name → normalized cwd). **The only plausible non-OSS buyer is team session-audit/compliance — that's a pivot, not a feature.** Do NOT build until a real WTP signal from that segment.
+## Phase 9: hosted sync
+- Shipped later as wend cloud (0.3.0), with a different design from the one first sketched here. See the documentation.
 
 ---
 
-## MVP scope & monetization
+## MVP scope
 - **Validation MVP:** Phase -1 → 0 → 1 → 2 → 3 → 4 → **7-lite (manual CLI)**. ⚠ **Effort ≈ 3 weeks** (Codex; v2's 12.5–13 d optimistic). Thesis test = **do users engage with the topology/recovery view** (not "out-polish a year-old repo on day one").
-- **Fast-follow:** 5 (export), 6 (naming), 7 (plugin), 8 (semantic). **Parked:** 9 (cloud).
-- **Monetization (honest):** moat is thin and the plan says so — search/recovery/export are table stakes; only topology + UX differentiate, both copyable; native features encroaching. **Treat as an OSS/portfolio/reputation play first**; gate any paid work on a real WTP signal from a non-OSS (team-audit) buyer.
+- **Fast-follow:** 5 (export), 6 (naming), 7 (plugin), 8 (semantic).
 
 ## Verification (additions)
 Phase -1: `validation.md` + network-access log per competitor tool. Phase 0: golden + FTS-consistency-after-mutation tests. Phase 1: cold/warm/incremental timings separate; 0600 perms on db+wal+shm asserted; deleted-file rows removed; lock holds under concurrent start. Phase 2: known-item top-3; missing-cwd reported; display-id disambiguation. Phase 3: recovered count == raw survivors incl. cross-file; pre-compaction is boundary-relative; inline cap (≤50 KB) enforced; untrusted-data wrapping present. Phase 4: tree correct + confidence labels + ghost dirs; resolver deterministic. Phase 5: round-trip; HTML offline; redaction labeled + preview. Phase 7-lite: `cargo build --release` binary runs on a clean machine (nothing installed); FTS5 available via `rusqlite bundled`. Phase 7: per-skill 1,536 budget (`/doctor`); fresh-session trigger (fires on intended, not generic); hooks silent on stdout; auto-index never leaves partial DB. Phase 8: hybrid beats keyword on labeled set; graceful degrade.
@@ -138,7 +140,7 @@ Commands: `cargo test`, `cargo clippy`, `cargo build --release`, `<tool> index|s
 | 6 Naming | 0.3d | Low | folded |
 | 7 Plugin packaging | 3d | High | fast-follow |
 | 8 Local semantic | 3d | Med | fast-follow |
-| 9 Cloud (paid) | — | High | PARKED |
+| 9 Hosted sync | n/a | High | shipped in 0.3.0 |
 Validation MVP ≈ **3 weeks**, gated on Phase -1 go.
 
 ---

@@ -1,27 +1,30 @@
 # wend
 
-Find, recover, and resume your past **agent** sessions (Claude Code, Codex,
-opencode) — from the terminal or from inside Claude Code itself. Fast, local,
-single binary, zero network.
+Search and resume your past coding agent sessions: Claude Code, Codex and
+opencode, from the terminal or from inside Claude Code. One binary, MIT.
 
-You run dozens of agent sessions across many directories and can't find the
-one you need. `wend` indexes your whole local history (`~/.claude/projects`,
-`~/.codex/sessions`, and opencode's `opencode.db`) and lets you:
+```bash
+curl -fsSL https://raw.githubusercontent.com/us/wend/main/install.sh | sh
+wend index
+wend search "webhook retry"
+```
 
-- **find** a past session by keyword — `wend search "that firecrawl pricing chat"`
-- **recover** the pre-compaction history the live UI hides — `wend show <id> --recovered` ⭐
-- **resume** an old session — `wend resume <id>` → the right command for that
-  session's source (`claude --resume …`, `codex resume …`, or
-  `opencode run --session …`, each with the `cd …` first)
-- **read / label / map** — `wend show`, `wend name <id> "<alias>"`, `wend tree`
+- **Find** a session by what was said in it: `wend search "webhook retry"`
+- **Read what compaction hid**: `wend show <id> --recovered`
+- **Resume** it in the tool it came from: `wend resume <id>` prints the
+  `claude --resume`, `codex resume` or `opencode run --session` command with
+  the right `cd` first
+- **Ask why a line exists**: `wend why src/retry.rs:1` names the Claude Code
+  session that wrote it and the message that asked for it
 
-Everything is local and read-only over your transcripts; the only state it writes
-is its own index (`~/.local/share/wend/index.db`, `0600`).
+wend reads `~/.claude/projects`, `~/.codex/sessions` and opencode's database and
+writes its own index to `~/.local/share/wend/index.db` (`0600`). It leaves your
+transcripts alone: the only command that deletes one is `wend offload`, after
+wend cloud holds a copy. Without a login, keyword search stays on your machine.
+`wend update`, the optional semantic builds and the wend cloud commands use the
+network; [Privacy](https://usxperiments.com/wend/#privacy) lists every case.
 
-The default build makes no network calls at all. One opt-in feature can:
-`--features azure` sends prompt text to an Azure OpenAI endpoint **you** own, and
-only when you have set all three `WEND_AZURE_*` variables. See
-[Semantic search](#semantic-search).
+Documentation: [usxperiments.com/wend](https://usxperiments.com/wend/)
 
 ## Install
 
@@ -48,7 +51,7 @@ cargo install --path crates/wend-cli   # puts `wend` on your PATH
 wend index                             # build the index (~15s for ~200 sessions, then incremental)
 wend doctor                            # check status
 
-# optional: semantic (meaning-based) search — see below for the two backends
+# optional: semantic (meaning-based) search, see below for the two backends
 cargo install --path crates/wend-cli --features semantic
 wend index --embed                     # downloads the e5 model once, embeds your prompts
 ```
@@ -60,12 +63,12 @@ own prompts. Two opt-in backends; the default build has neither.
 
 | build | backend | where your text goes |
 |---|---|---|
-| *(default)* | none — keyword only | — |
+| *(default)* | none, keyword only | nowhere |
 | `--features semantic` | `multilingual-e5-small` via ONNX | stays on your machine |
 | `--features azure` | Azure OpenAI `text-embedding-3-large` | your own Azure resource |
 
 Measured on one real corpus (757 sessions, 20k chunks) with 34 natural-language
-Turkish queries written to share no wording with the message they target — the
+Turkish queries written to share no wording with the message they target: the
 realistic case where you remember the topic, not the words. Two different
 things were measured, and they are not interchangeable:
 
@@ -106,10 +109,10 @@ falling back would overwrite every Azure vector in your index.
 
 **What leaves your machine.** Only the prompts *you typed* (never tool output or
 transcripts of Claude's replies), and only when you run `wend index --embed` or
-`wend search --semantic`. Text is scanned for secrets first — AWS keys, GitHub /
+`wend search --semantic`. Text is scanned for secrets first (AWS keys, GitHub /
 GitLab / npm / Slack / Google / SendGrid tokens, `sk-`-style API keys, JWTs,
 bearer tokens, `*_TOKEN`/`*_SECRET`/`*_API_KEY` assignments, private-key blocks
-(including fragments split across chunks), and URIs with inline credentials —
+(including fragments split across chunks), and URIs with inline credentials),
 and those are replaced before the request is built.
 
 That is pattern matching, not a guarantee: it raises the floor, it cannot
@@ -199,36 +202,35 @@ with `wend why` and `wend search`, citing each session. Codex and opencode read
 the same file as a native skill; link it once:
 
 ```bash
-ln -s ~/coding/wend/plugin/skills/wend-why ~/.agents/skills/wend-why             # Codex
-ln -s ~/coding/wend/plugin/skills/wend-why ~/.config/opencode/skills/wend-why    # opencode
+git clone https://github.com/us/wend ~/wend
+ln -s ~/wend/plugin/skills/wend-why ~/.agents/skills/wend-why             # Codex
+ln -s ~/wend/plugin/skills/wend-why ~/.config/opencode/skills/wend-why    # opencode
 ```
 
 ## Use it from inside Claude Code (plugin)
 
 ```bash
-claude plugin marketplace add ~/coding/wend
+claude plugin marketplace add us/wend
 claude plugin install wend@wend
 ```
 This adds:
 - a **`find`** skill that auto-fires on natural language ("where was that chat
-  about X?", "recover the compacted history", "nerede konuşmuştuk") and calls `wend`,
+  about X?", "recover the compacted history") and calls `wend`,
 - a **`wend-why`** skill for "why is this like this" questions (see above),
 - a **`/wend:search`** command,
-- a **SessionStart hook** that keeps the index fresh in the background.
+- a **SessionStart hook** that keeps the index fresh in the background,
+- a **SessionEnd hook** that syncs to wend cloud, only when you are logged in.
 
 (The plugin calls the `wend` binary, so install it on your PATH first.)
 
-## Status
+## Not there yet
 
-Working today: index, search (keyword + optional **semantic** hybrid), show
-(+recovered, --range/--count, numbered messages), resume, name, tree, doctor —
-verified on a real 213-session / 178k-message corpus. Semantic search is opt-in
-(`--features semantic`): `fastembed` (ONNX Runtime) with the multilingual
-`multilingual-e5-small` model, embedded at the **chunk** level over your own
-prompts, cosine + RRF fusion with keyword (first `index --embed` downloads the
-model once, then incremental; thread use is capped so it won't pin the machine —
-override with `WEND_EMBED_THREADS`). Not yet implemented: subagent indexing
-(`--include-subagents`), `export`. See `PLAN.md` / `ARCHITECTURE.md` /
-`IMPLEMENTATION.md`.
+- `wend export` is not implemented; `wend show <id>` prints a whole session.
+- `wend why` traces edits made by Claude Code; Codex and opencode edits are not
+  traced.
+- Prebuilt binaries search by keyword. Semantic search and `wend recall` need a
+  source build with `--features semantic` or `--features azure`.
 
-MIT.
+## License
+
+MIT
