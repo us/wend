@@ -225,7 +225,7 @@ This adds:
 
 ## Not there yet
 
-- `wend export` is not implemented; `wend show <id>` prints a whole session.
+- `wend export` is not implemented; read a session with `wend show <id>`.
 - `wend why` traces edits made by Claude Code; Codex and opencode edits are not
   traced.
 - Prebuilt binaries search by keyword. Semantic search and `wend recall` need a
