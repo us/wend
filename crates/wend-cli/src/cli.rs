@@ -1,7 +1,7 @@
 //! Command-line surface. Subcommands are scaffolded here and filled in across
 //! the build steps (index → search → show → recover → tree → …).
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 
 /// Restrict a search to one side of the conversation.
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -44,17 +44,54 @@ impl SourceFilter {
     }
 }
 
-/// wend: index, search and resume your coding-agent sessions (Claude Code,
-/// Codex, opencode).
+/// Find and reopen your Claude Code, Codex and opencode sessions.
 #[derive(Debug, Parser)]
-#[command(name = "wend", version, about)]
+#[command(name = "wend", version)]
 pub struct Cli {
-    /// Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean.
+    /// Print logs to stderr (-vv for more).
     #[arg(short, long, action = clap::ArgAction::Count, global = true)]
     pub verbose: u8,
 
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
+}
+
+/// The commands as `wend --help` groups them. A test checks none is missing.
+const GROUPS: [(&str, &[&str]); 4] = [
+    (
+        "Find and reopen sessions",
+        &[
+            "search", "show", "resume", "recap", "why", "tree", "name", "messages", "recall",
+        ],
+    ),
+    (
+        "wend cloud (optional)",
+        &["login", "sync", "web", "devices", "offload", "logout"],
+    ),
+    ("Teams", &["team", "share", "unshare"]),
+    ("Setup", &["index", "doctor", "update"]),
+];
+
+/// The parser, with its commands listed in groups.
+pub fn command() -> clap::Command {
+    let mut cmd = Cli::command();
+    let mut list = String::new();
+    for (title, names) in GROUPS {
+        list.push_str(&format!("{title}:\n"));
+        for name in names {
+            let sub = cmd.find_subcommand(name).filter(|c| !c.is_hide_set());
+            if let Some(about) = sub.and_then(|c| c.get_about()) {
+                list.push_str(&format!("  {name:<9} {about}\n"));
+            }
+        }
+        list.push('\n');
+    }
+    cmd = cmd.help_template(format!(
+        "{{about-with-newline}}\n{{usage-heading}} {{usage}}\n\n  wend           your newest sessions\n  \
+         wend search \"words you remember\"\n\n{list}Options:\n{{options}}\n\n\
+         Help on one command: wend <COMMAND> --help\nGuide: https://usxperiments.com/wend/"
+    ));
+    cmd
 }
 
 /// `wend team ...`. A team may be left out when you are in exactly one.
@@ -116,7 +153,10 @@ pub enum DevicesAction {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Build or update the local index from Claude Code, Codex, and opencode history.
+    /// Update the local index now.
+    ///
+    /// Commands that read the index update it first, so you only need this for
+    /// a full rebuild or for the extra transcripts its options add.
     Index {
         /// Re-index only files whose mtime/size changed.
         #[arg(long)]
@@ -129,13 +169,15 @@ pub enum Command {
         #[arg(long)]
         include_compressed: bool,
         /// Generate embeddings for semantic search (opt-in, slower).
+        #[cfg_attr(not(any(feature = "semantic", feature = "azure")), arg(hide = true))]
         #[arg(long)]
         embed: bool,
     },
-    /// Search past sessions by keyword.
+    /// Find a session by what was said in it.
     Search {
-        /// Free-text query.
-        query: String,
+        /// Words you remember; quotes are optional.
+        #[arg(required = true, num_args = 1.., value_name = "WORDS")]
+        query: Vec<String>,
         #[cfg_attr(
             any(feature = "semantic", feature = "azure"),
             doc = "Search by meaning: keyword fused with embeddings (run `wend index --embed` first)."
@@ -144,6 +186,7 @@ pub enum Command {
             not(any(feature = "semantic", feature = "azure")),
             doc = "Search by meaning. This build has no embeddings and searches by keyword; install with `--features semantic` (or `azure`) to enable it."
         )]
+        #[cfg_attr(not(any(feature = "semantic", feature = "azure")), arg(hide = true))]
         #[arg(long)]
         semantic: bool,
         /// Emit machine-readable JSON (for the skill).
@@ -155,8 +198,8 @@ pub enum Command {
         /// Only match sessions from one source: `claude`, `codex`, or `opencode`.
         #[arg(long, value_enum)]
         source: Option<SourceFilter>,
-        /// Skip the index and grep the raw transcripts instead. Slower on a
-        /// huge corpus, but needs no `wend index` first; newest session first.
+        /// Skip the index and read the raw transcripts instead. Slower on a
+        /// large history; newest session first.
         #[arg(long)]
         live: bool,
         /// Max results.
@@ -191,6 +234,11 @@ pub enum Command {
     /// Describe what an agent just did, and this returns what you actually said
     /// the last times you faced something like it, verbatim, with provenance.
     /// Evidence, not authority: it never stands in for your approval.
+    // Listed only where it can run.
+    #[cfg_attr(
+        not(any(feature = "semantic", feature = "azure")),
+        command(hide = true)
+    )]
     Recall {
         /// The current situation: what the agent did or is proposing.
         situation: String,
@@ -216,7 +264,7 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Dump your own typed messages across all sessions, in flow order.
+    /// Print the messages you typed, across all sessions.
     ///
     /// Real prompts only: tool results, system reminders, and slash commands
     /// are excluded (same filter the semantic index uses). For self-analysis.
@@ -237,7 +285,7 @@ pub enum Command {
         #[arg(long)]
         tail: bool,
     },
-    /// Show a session transcript by id.
+    /// Read a session.
     Show {
         /// Session id (short UUID prefix accepted).
         id: String,
@@ -273,12 +321,12 @@ pub enum Command {
         #[arg(long)]
         tools: bool,
     },
-    /// Show the worktree/subagent topology for a project.
+    /// List sessions by project and worktree.
     Tree {
         /// Project name or path filter (optional).
         project: Option<String>,
     },
-    /// Print the command to resume a session.
+    /// Print the command that reopens a session.
     Resume {
         /// Session id (short UUID prefix accepted).
         id: String,
@@ -304,7 +352,7 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// Which session wrote a committed line, and why.
+    /// Find the session that wrote a line of code, and why.
     ///
     /// Run inside the repository. Only hashes of the commit's lines around the
     /// target leave this machine, never code or file names.
@@ -321,12 +369,12 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Create and manage teams of wend cloud accounts.
+    /// Create a team, add people, list members and shares.
     Team {
         #[command(subcommand)]
         action: TeamAction,
     },
-    /// Share this repository's sessions, past and future, with a team.
+    /// Share a repository's sessions, past and future, with a team.
     Share {
         /// The team (needed when you are in more than one).
         #[arg(long)]
@@ -339,7 +387,9 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// Stop sharing: by share name, or this repository's shares when run inside it.
+    /// Stop sharing.
+    ///
+    /// By share name, or this repository's shares when run inside it.
     Unshare {
         /// Share name or id, as `wend team ls` prints it. Without one: every
         /// share of yours that covers this folder, after a confirmation.
@@ -351,33 +401,37 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// Connect this machine to wend cloud with a one-time enrollment token.
+    /// Connect this machine with a one-time token.
     Login {
         /// Enrollment token (or set WEND_ENROLL_TOKEN).
         #[arg(long, num_args = 0..=1, default_missing_value = "")]
         enroll: Option<String>,
-        /// Server URL you were given (https; plain http only for localhost).
+        /// Another server (https; plain http only for localhost).
+        /// Default: https://wend.usxperiments.com
         #[arg(long)]
         server: Option<String>,
         /// Name shown for this device in the device list.
         #[arg(long)]
         device_name: Option<String>,
     },
-    /// Disconnect this machine from wend cloud (revokes its token).
+    /// Disconnect this machine and revoke its token.
     Logout,
-    /// The machines on your wend cloud account: list, add one, revoke one.
+    /// List your machines, add one, revoke one.
     Devices {
         #[command(subcommand)]
         action: Option<DevicesAction>,
     },
-    /// Sign in to the wend cloud web app from this terminal: opens the
-    /// browser, or prints the link over SSH or without a display.
+    /// Open the web app, signed in.
+    ///
+    /// Opens the browser, or prints the link over SSH or without a display.
     Web {
         /// Print the sign-in link instead of opening the browser.
         #[arg(long)]
         print: bool,
     },
-    /// Scrub secrets from your Claude Code and Codex transcripts and upload them to wend cloud.
+    /// Remove secrets from your sessions and upload them.
+    ///
+    /// Asks before the first upload of each source; --dry-run uploads nothing.
     Sync {
         /// Show what would be redacted and uploaded; upload nothing.
         #[arg(long)]
@@ -390,7 +444,7 @@ pub enum Command {
         #[arg(long, hide = true)]
         background: bool,
     },
-    /// Delete local Claude Code and Codex transcripts that wend cloud holds.
+    /// Delete local transcripts that wend cloud holds a copy of.
     Offload {
         /// Only transcripts untouched for at least this many days.
         #[arg(long)]
@@ -412,19 +466,40 @@ pub enum Command {
         #[arg(long, default_value = "md")]
         format: String,
     },
-    /// Give a session a custom alias (searchable).
+    /// Give a session a name you can search for.
     Name {
         /// Session id (short UUID prefix accepted).
         id: String,
         /// Alias text.
         alias: String,
     },
-    /// Fetch the newest release and install it over this binary.
+    /// Install the newest release over this one.
     Update {
         /// Only report what the newest release is, changing nothing.
         #[arg(long)]
         check: bool,
     },
-    /// Report index health, paths, and capabilities.
+    /// Show where wend looks and what it found.
     Doctor,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_grouped_help_lists_every_command_once() {
+        let mut cmd = command();
+        let names: Vec<String> = cmd
+            .get_subcommands()
+            .filter(|c| !c.is_hide_set())
+            .map(|c| c.get_name().to_string())
+            .collect();
+        let help = cmd.render_help().to_string();
+        for name in names {
+            let line = format!("\n  {name:<9} ");
+            assert_eq!(help.matches(&line).count(), 1, "{name}:\n{help}");
+        }
+        assert!(help.lines().all(|l| l.chars().count() <= 80), "{help}");
+    }
 }

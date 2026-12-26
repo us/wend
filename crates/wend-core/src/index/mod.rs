@@ -321,13 +321,66 @@ pub fn index_all(store: &mut Store, projects_dir: &Path, incremental: bool) -> R
 
 /// Index Claude Code transcript files (session id = file stem, project
 /// fallback = parent folder name).
-///
-/// Parsing + assembly run in parallel (`rayon`); the SQLite writes are serial
-/// through the single connection.
 pub fn index_files(
     store: &mut Store,
     paths: Vec<PathBuf>,
     incremental: bool,
+) -> Result<IndexStats> {
+    index_changed(store, paths, incremental, read_claude, &mut |_, _| {})
+}
+
+/// One transcript, parsed and assembled, with how many lines were skipped.
+/// `None`: it could not be read to its end.
+type Read = Result<Option<(AssembledSession, usize)>>;
+
+fn read_claude(path: &Path, file_path: String, stat: FileStat) -> Read {
+    let parsed = parse_file(path)?;
+    // The index may hold the whole session from before the file was
+    // compressed: a part of it must not replace that.
+    if parsed.cut_off {
+        tracing::warn!(file = %file_path, "cannot read to the end, not indexed");
+        return Ok(None);
+    }
+    let skipped = parsed.skipped_count();
+    Ok(Some((
+        assemble(
+            parsed,
+            file_path,
+            claude_session_id(path),
+            stat,
+            folder_name(path),
+        ),
+        skipped,
+    )))
+}
+
+fn read_codex(path: &Path, file_path: String, stat: FileStat) -> Read {
+    let parsed = parse_codex_file(path)?;
+    let skipped = parsed.skipped_count();
+    Ok(Some((
+        assemble_codex(parsed, file_path, stat, folder_name(path)),
+        skipped,
+    )))
+}
+
+fn folder_name(path: &Path) -> Option<String> {
+    path.parent()
+        .and_then(|p| p.file_name())
+        .map(|s| s.to_string_lossy().into_owned())
+}
+
+/// Index the files that changed (all of them unless `incremental`).
+///
+/// Parsing + assembly run in parallel (`rayon`); the SQLite writes are serial
+/// through the single connection. `progress` gets (files done, files to do).
+/// A file that cannot be read is counted and left out: one bad file must not
+/// keep every other session from being searchable.
+fn index_changed(
+    store: &mut Store,
+    paths: Vec<PathBuf>,
+    incremental: bool,
+    read: impl Fn(&Path, String, FileStat) -> Read + Sync,
+    progress: &mut dyn FnMut(usize, usize),
 ) -> Result<IndexStats> {
     use rayon::prelude::*;
 
@@ -339,7 +392,8 @@ pub fn index_files(
     // Serial pass: stat each file and drop unchanged ones (incremental).
     let mut worklist: Vec<(PathBuf, String, FileStat)> = Vec::new();
     for path in paths {
-        // A file removed since discovery (subagents churn) is skipped, not fatal.
+        // A file removed since discovery (subagents churn, Codex compresses
+        // rollouts in the background) is skipped, not fatal.
         let Ok(meta) = std::fs::metadata(&path) else {
             continue;
         };
@@ -360,60 +414,53 @@ pub fn index_files(
     }
 
     // Parallel parse + assemble, serial writes, in chunks so thousands of
-    // subagent transcripts are never all held in memory at once.
+    // transcripts are never all held in memory at once.
+    let (mut done, total) = (0, worklist.len());
     let mut worklist = worklist.into_iter().peekable();
     while worklist.peek().is_some() {
+        progress(done, total);
         let chunk: Vec<_> = worklist.by_ref().take(64).collect();
-        let assembled: Vec<Result<Option<(AssembledSession, usize)>>> = chunk
+        done += chunk.len();
+        let assembled: Vec<Read> = chunk
             .into_par_iter()
-            .map(|(path, file_path, stat)| {
-                let parsed = parse_file(&path)?;
-                // The index may hold the whole session from before the file
-                // was compressed: a part of it must not replace that.
-                if parsed.cut_off {
-                    tracing::warn!(file = %file_path, "cannot read to the end, not indexed");
-                    return Ok(None);
-                }
-                let skipped = parsed.skipped_count();
-                let session_id = claude_session_id(&path);
-                let fallback_name = path
-                    .parent()
-                    .and_then(|p| p.file_name())
-                    .map(|s| s.to_string_lossy().into_owned());
-                Ok(Some((
-                    assemble(parsed, file_path, session_id, stat, fallback_name),
-                    skipped,
-                )))
-            })
+            .map(|(path, file_path, stat)| read(&path, file_path, stat))
             .collect();
         for result in assembled {
-            let Some((session, skipped)) = result? else {
-                stats.unreadable += 1;
-                continue;
-            };
-            stats.parse_skipped_lines += skipped;
-            store.replace_session(&session)?;
-            stats.indexed += 1;
+            match result {
+                Ok(Some((session, skipped))) => {
+                    stats.parse_skipped_lines += skipped;
+                    store.replace_session(&session)?;
+                    stats.indexed += 1;
+                }
+                Ok(None) => stats.unreadable += 1,
+                Err(crate::error::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::info!(error = %e, "a transcript could not be read");
+                    stats.unreadable += 1;
+                }
+            }
         }
+    }
+    if total > 0 {
+        progress(total, total);
     }
     Ok(stats)
 }
 
 /// Index every configured source (Claude Code files, Codex rollout logs, the
-/// opencode database). Stats are additive across sources.
+/// opencode database). Stats are additive across sources. `progress` gets
+/// (files done, files to do), one source after the other.
 pub fn index_all_sources(
     store: &mut Store,
     sources: &Sources,
     incremental: bool,
+    progress: &mut dyn FnMut(usize, usize),
 ) -> Result<IndexStats> {
-    let mut total = IndexStats::default();
-    for stats in [
-        index_all(store, sources.claude, incremental)?,
-        index_codex(store, sources.codex, incremental)?,
-        index_opencode(store, sources.opencode_db, incremental)?,
-    ] {
-        total += stats;
-    }
+    let claude = discover_top_level(sources.claude)?;
+    let mut total = index_changed(store, claude, incremental, read_claude, progress)?;
+    let codex = discover_codex(sources.codex)?;
+    total += index_changed(store, codex, incremental, read_codex, progress)?;
+    total += index_opencode(store, sources.opencode_db, incremental)?;
     Ok(total)
 }
 
@@ -526,63 +573,8 @@ pub fn index_codex(
     sessions_dir: &Path,
     incremental: bool,
 ) -> Result<IndexStats> {
-    use rayon::prelude::*;
-
     let paths = discover_codex(sessions_dir)?;
-    let mut stats = IndexStats {
-        files_seen: paths.len(),
-        ..IndexStats::default()
-    };
-
-    let mut worklist: Vec<(PathBuf, String, FileStat)> = Vec::new();
-    for path in paths {
-        // Codex compresses rollouts in the background: one may vanish here.
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
-        };
-        let stat = FileStat {
-            mtime_ns: mtime_ns(&meta),
-            size: meta.len() as i64,
-        };
-        let file_path = path.to_string_lossy().into_owned();
-        if incremental {
-            if let Some(prev) = store.file_stat(&file_path)? {
-                if prev == stat {
-                    stats.skipped_unchanged += 1;
-                    continue;
-                }
-            }
-        }
-        worklist.push((path, file_path, stat));
-    }
-
-    let assembled: Vec<Result<(AssembledSession, usize)>> = worklist
-        .into_par_iter()
-        .map(|(path, file_path, stat)| {
-            let parsed = parse_codex_file(&path)?;
-            let skipped = parsed.skipped_count();
-            let fallback_name = path
-                .parent()
-                .and_then(|p| p.file_name())
-                .map(|s| s.to_string_lossy().into_owned());
-            Ok((
-                assemble_codex(parsed, file_path, stat, fallback_name),
-                skipped,
-            ))
-        })
-        .collect();
-
-    for result in assembled {
-        let (session, skipped) = match result {
-            Ok(r) => r,
-            Err(crate::error::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-        };
-        stats.parse_skipped_lines += skipped;
-        store.replace_session(&session)?;
-        stats.indexed += 1;
-    }
-    Ok(stats)
+    index_changed(store, paths, incremental, read_codex, &mut |_, _| {})
 }
 
 /// Index every opencode session from its SQLite database (read-only).

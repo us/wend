@@ -434,7 +434,7 @@ fn codex_rollout_indexes_as_codex_source() {
         codex: &codex,
         opencode_db: None,
     };
-    let stats = index_all_sources(&mut store, &sources, false).unwrap();
+    let stats = index_all_sources(&mut store, &sources, false, &mut |_, _| {}).unwrap();
     assert_eq!(stats.indexed, 1);
 
     let sess = store
@@ -461,7 +461,7 @@ fn codex_rollout_indexes_as_codex_source() {
     );
 
     // Incremental re-index skips the unchanged rollout log.
-    let second = index_all_sources(&mut store, &sources, true).unwrap();
+    let second = index_all_sources(&mut store, &sources, true, &mut |_, _| {}).unwrap();
     assert_eq!(second.indexed, 0);
     assert_eq!(second.skipped_unchanged, 1);
 }
@@ -493,7 +493,7 @@ fn source_filter_narrows_search_to_one_product() {
         codex: &codex,
         opencode_db: None,
     };
-    index_all_sources(&mut store, &sources, false).unwrap();
+    index_all_sources(&mut store, &sources, false, &mut |_, _| {}).unwrap();
 
     // Unfiltered finds both sessions (claude fixture + codex share "gradient").
     let all = search(&store, "gradient", 10, &SearchFilters::default(), now_ms()).unwrap();

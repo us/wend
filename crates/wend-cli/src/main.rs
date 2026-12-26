@@ -2,6 +2,7 @@
 
 mod cli;
 mod cloud;
+mod fresh;
 mod render;
 mod sync;
 mod team;
@@ -10,14 +11,15 @@ mod web;
 mod why;
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::FromArgMatches;
 use cli::{Cli, Command};
 use wend_core::model::Block;
 use wend_core::store::{SearchHit, SessionRef, Store};
 use wend_core::{config, index, search};
 
 fn main() -> std::process::ExitCode {
-    let args = Cli::parse();
+    let matches = cli::command().get_matches();
+    let args = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     init_logging(args.verbose);
 
     match run(args) {
@@ -40,26 +42,19 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run(args: Cli) -> Result<()> {
-    match args.command {
+    let Some(command) = args.command else {
+        return fresh::start();
+    };
+    match command {
         Command::Index {
             incremental,
             include_subagents,
             include_compressed,
             embed,
         } => {
-            let db = config::index_db_path()?;
             let projects = config::projects_dir()?;
-            let codex = config::codex_sessions_dir()?;
-            let opencode_db = config::opencode_db_path()?;
-            let mut store =
-                Store::open(&db).with_context(|| format!("opening index at {}", db.display()))?;
-            let sources = index::Sources {
-                claude: &projects,
-                codex: &codex,
-                opencode_db: opencode_db.as_deref(),
-            };
-            let mut stats = index::index_all_sources(&mut store, &sources, incremental)
-                .with_context(|| format!("indexing {}", projects.display()))?;
+            let mut store = open_store()?;
+            let mut stats = fresh::update(&mut store, incremental)?;
             let mut compressed = index::discover_compressed(&projects)?;
             if include_subagents {
                 let (paths, gz) = index::discover_subagents(&projects)?;
@@ -88,30 +83,26 @@ fn run(args: Cli) -> Result<()> {
             }
             if stats.unreadable > 0 {
                 println!(
-                    "{} file(s) could not be read to the end and were left as they were",
+                    "{} file(s) could not be read to the end and were left as they were (wend -v index names them)",
                     stats.unreadable
                 );
             }
-            println!(
-                "indexed {} session(s): {} unchanged, {} files seen, {} bad lines skipped",
-                stats.indexed, stats.skipped_unchanged, stats.files_seen, stats.parse_skipped_lines
-            );
-            // Edit spans for sessions indexed before `why` existed; once.
-            let filled = store
-                .backfill_spans()
-                .context("filling edit spans for why")?;
-            if filled > 0 {
-                tracing::info!(sessions = filled, "edit spans filled");
-            }
-            if opencode_db.is_none() {
-                tracing::info!(
-                    "opencode not found, skipping (no ~/.local/share/opencode/opencode.db)"
+            let total = store.session_count()?;
+            if total > 0 {
+                println!(
+                    "indexed {} session(s), {} unchanged, {total} in all",
+                    stats.indexed, stats.skipped_unchanged
                 );
+            }
+            if stats.parse_skipped_lines > 0 {
+                println!("{} damaged line(s) skipped", stats.parse_skipped_lines);
             }
             if embed {
                 run_embed(&mut store)?;
             }
-            println!("index: {}", db.display());
+            if total == 0 {
+                println!("{}", render::safe(&fresh::nothing_found()?));
+            }
             Ok(())
         }
 
@@ -129,6 +120,7 @@ fn run(args: Cli) -> Result<()> {
             local,
             team,
         } => {
+            let query = query.join(" ");
             let role = role.map(|r| r.as_db_str());
             let source = source.map(|s| s.as_db_str());
             let now = search::now_ms();
@@ -162,6 +154,7 @@ fn run(args: Cli) -> Result<()> {
                     println!("no matches for {query:?}");
                 } else {
                     print_hits(&hits);
+                    print_next(&hits[0].session_id);
                 }
                 return Ok(());
             }
@@ -204,9 +197,7 @@ fn run(args: Cli) -> Result<()> {
                 }
                 return Ok(());
             }
-            let db = config::index_db_path()?;
-            let store =
-                Store::open(&db).with_context(|| format!("opening index at {}", db.display()))?;
+            let store = fresh::open()?;
             let hits = if semantic {
                 if role.is_some() {
                     tracing::warn!(
@@ -225,12 +216,13 @@ fn run(args: Cli) -> Result<()> {
                 println!("{}", serde_json::to_string(&hits)?);
             } else if hits.is_empty() {
                 if store.session_count().unwrap_or(0) == 0 {
-                    println!("index is empty; run `wend index` first");
+                    println!("{}", render::safe(&fresh::nothing_found()?));
                 } else {
                     println!("no matches for {query:?}");
                 }
             } else {
                 print_hits(&hits);
+                print_next(&hits[0].session_id);
             }
             Ok(())
         }
@@ -241,7 +233,7 @@ fn run(args: Cli) -> Result<()> {
             limit,
         } => run_recall(&situation, json, limit),
         Command::Recap { id, full, json } => {
-            let store = open_store()?;
+            let store = fresh::open()?;
             let sess = resolve_or_report(&store, &id)?;
             let r = wend_core::recap::session_recap(&store, sess.pk)?;
 
@@ -268,7 +260,7 @@ fn run(args: Cli) -> Result<()> {
                 // plainly rather than inferring pending work from raw turns —
                 // action-item extraction is unreliable, and a confident wrong
                 // list of open items is worse than none.
-                println!("no compaction summary yet, so nothing more can be said honestly");
+                println!("this session was never compacted, so there is no summary of it; read it with: wend show {}", render::safe(short(&sess.session_id)));
                 return Ok(());
             }
 
@@ -303,7 +295,7 @@ fn run(args: Cli) -> Result<()> {
             if tail && limit.is_none() {
                 anyhow::bail!("--tail needs --limit (it shows the last N messages)");
             }
-            let store = open_store()?;
+            let store = fresh::open()?;
             let msgs = store.list_prose_messages(
                 role.as_db_str(),
                 limit,
@@ -331,7 +323,7 @@ fn run(args: Cli) -> Result<()> {
                     println!("{}", m.text);
                 }
                 if msgs.is_empty() {
-                    println!("no messages; run `wend index` first");
+                    println!("no messages");
                 }
             }
             Ok(())
@@ -342,6 +334,7 @@ fn run(args: Cli) -> Result<()> {
             let projects = config::projects_dir()?;
             let codex = config::codex_sessions_dir()?;
             let opencode_db = config::opencode_db_path()?;
+            let store = fresh::open()?;
             println!("wend {}", wend_core::VERSION);
             println!("claude dir:   {}", projects.display());
             println!("codex dir:    {}", codex.display());
@@ -350,22 +343,30 @@ fn run(args: Cli) -> Result<()> {
                 opencode_db
                     .as_deref()
                     .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "(not found, skipping)".to_string())
+                    .unwrap_or_else(|| "not installed".to_string())
             );
             println!("index db:     {}", db.display());
-            if db.exists() {
-                let store = Store::open(&db)?;
-                let by_source = store.session_counts_by_source()?;
-                let counts = by_source
-                    .iter()
-                    .map(|(s, n)| format!("{s}: {n}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                println!("sessions:     {} ({})", store.session_count()?, counts);
+            let counts = store
+                .session_counts_by_source()?
+                .iter()
+                .map(|(s, n)| format!("{s} {n}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let total = store.session_count()?;
+            if total > 0 {
+                println!("sessions:     {total} ({counts})");
                 println!("messages:     {}", store.message_count()?);
-                println!("semantic:     {}", semantic_status(&store));
+            }
+            println!("semantic:     {}", semantic_status(&store));
+            let login = match cloud::credentials() {
+                Ok(c) => format!("logged in to {}", render::safe(&c.server)),
+                Err(_) => "not logged in (optional)".to_string(),
+            };
+            println!("wend cloud:   {login}");
+            if total > 0 {
+                println!("\nReady: wend search \"words you remember\"");
             } else {
-                println!("index:        not built; run `wend index`");
+                println!("\n{}", render::safe(&fresh::nothing_found()?));
             }
             Ok(())
         }
@@ -439,7 +440,7 @@ fn run(args: Cli) -> Result<()> {
                     },
                 );
             }
-            let store = open_store()?;
+            let store = fresh::open()?;
             let sess = resolve_or_report(&store, &id)?;
 
             // Build printable chunks. With --recovered we interleave boundary
@@ -553,7 +554,7 @@ fn run(args: Cli) -> Result<()> {
                 print_resume(&sess);
                 return Ok(());
             }
-            let store = open_store()?;
+            let store = fresh::open()?;
             let sess = resolve_or_report(&store, &id)?;
             // The agent only finds the plain file.
             let path = store.session_file_path(sess.pk)?;
@@ -640,7 +641,7 @@ fn run(args: Cli) -> Result<()> {
             if alias.trim().is_empty() {
                 anyhow::bail!("alias cannot be empty");
             }
-            let mut store = open_store()?;
+            let mut store = fresh::open()?;
             let sess = resolve_or_report(&store, &id)?;
             store.set_custom_title(sess.pk, &alias)?;
             println!("named {} → {alias:?}", short(&sess.session_id));
@@ -649,12 +650,12 @@ fn run(args: Cli) -> Result<()> {
 
         Command::Tree { project } => {
             use wend_core::topology::{self, Confidence};
-            let store = open_store()?;
+            let store = fresh::open()?;
             let topo = topology::build(&store, project.as_deref())?;
             if topo.projects.is_empty() {
                 match &project {
                     Some(p) => println!("no sessions match {p:?}"),
-                    None => println!("no sessions indexed; run `wend index`"),
+                    None => println!("{}", render::safe(&fresh::nothing_found()?)),
                 }
                 return Ok(());
             }
@@ -766,18 +767,18 @@ fn semantic_status(store: &Store) -> String {
 
 #[cfg(not(any(feature = "semantic", feature = "azure")))]
 fn semantic_status(store: &Store) -> String {
-    format!(
-        "not in this build (rebuild with --features semantic or --features azure) \
-         ({} chunk(s) embedded)",
-        store.chunk_vector_count(None).unwrap_or(0)
-    )
+    let kept = match store.chunk_vector_count(None).unwrap_or(0) {
+        0 => String::new(),
+        n => format!("; {n} embedded chunk(s) from another build kept"),
+    };
+    format!("off, this build searches by keyword{kept}")
 }
 
 #[cfg(any(feature = "semantic", feature = "azure"))]
 fn run_recall(situation: &str, json: bool, limit: usize) -> Result<()> {
     use wend_core::embed::cases::{recall, Recall};
 
-    let store = open_store()?;
+    let store = fresh::open()?;
     match recall(&store, situation, limit)? {
         Recall::NoPrecedent { best, floor } => {
             if json {
@@ -931,7 +932,7 @@ fn run_semantic(
 /// Is the session in the local index *and* its transcript still on disk? An
 /// offloaded session stays in the index but its file is gone.
 fn on_this_machine(id: &str) -> bool {
-    let Ok(store) = open_store() else {
+    let Ok(store) = fresh::open() else {
         return false;
     };
     let Ok(found) = store.find_sessions(id, 2) else {
@@ -965,6 +966,16 @@ fn print_hits(hits: &[SearchHit]) {
             h.snippet
         );
         println!("{}", render::safe(&line));
+    }
+}
+
+/// What to do with a hit, for a person at a terminal only: agents and
+/// scripts read the hits.
+fn print_next(id: &str) {
+    use std::io::IsTerminal;
+    if std::io::stdout().is_terminal() && std::io::stderr().is_terminal() {
+        let id = render::safe(short(id));
+        eprintln!("\nread one: wend show {id}\nreopen it: wend resume {id}");
     }
 }
 
