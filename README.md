@@ -110,8 +110,8 @@ falling back would overwrite every Azure vector in your index.
 
 **What leaves your machine.** Only when you run `wend index --embed`,
 `wend search --semantic` or `wend recall`: your prompts, the situation you give
-`wend recall`, and short excerpts of what the agent said and which tools it
-called before your replies. Never tool output. Text is scanned for secrets first (AWS keys, GitHub /
+`wend recall`, and, for each of your replies, up to the last 1,000 characters of
+what the agent said before it and which tools it called. Never tool output. Text is scanned for secrets first (AWS keys, GitHub /
 GitLab / npm / Slack / Google / SendGrid tokens, `sk-`-style API keys, JWTs,
 bearer tokens, `*_TOKEN`/`*_SECRET`/`*_API_KEY` assignments, private-key blocks
 (including fragments split across chunks), and URIs with inline credentials),

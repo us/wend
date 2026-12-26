@@ -14,7 +14,7 @@ That is not the same as never touching the network. The default build includes `
 |---|---|---|
 | `wend update` | A request to GitHub releases for the newest version. | Only when you run it. |
 | Local semantic build | Nothing of yours. The first time, it downloads the embedding model files once and caches them. | The first `wend index --embed`, `wend search --semantic` or `wend recall` with that build. |
-| Azure semantic build | Your prompts and queries, and short excerpts of the agent's side, after secret scanning. Details below. | Only when you run `wend index --embed`, `wend search --semantic` or `wend recall`, and only with all three Azure variables set. |
+| Azure semantic build | Your prompts and queries, and the end of what the agent said before each of your replies, after secret scanning. Details below. | Only when you run `wend index --embed`, `wend search --semantic` or `wend recall`, and only with all three Azure variables set. |
 | `wend search` while logged in | The query and the filters you gave, to the cloud server. | By default when logged in. `--local`, `--live` and `--semantic` keep it on this machine. |
 | `wend show` and `wend resume` while logged in | The session id and the request, to the cloud server. `resume` may download a transcript. | When the session is not on this machine, or with `--cloud` or `--team`. `--local` keeps it on this machine. |
 | `wend why` while logged in | Hashes of lines, not code. Details below. | Unless you pass `--local`. |
@@ -72,7 +72,7 @@ Never code and never file names. Lines that look like secrets are never hashed; 
 
 ## What the Azure build sends
 
-To the Azure resource you own: your prompts, the situation you give `wend recall`, and short excerpts of what the agent said and which tools it called before your replies (recall looks those up). Never tool output, and never a whole reply. Everything is scanned for secrets first, and matches are replaced before the request is built.
+To the Azure resource you own: your prompts, the situation you give `wend recall`, and, for each of your replies, up to the last 1,000 characters of what the agent said before it and which tools it called (recall looks those up). Never tool output. Everything is scanned for secrets first, and matches are replaced before the request is built.
 
 ## Sharing with a team
 

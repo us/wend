@@ -153,7 +153,7 @@ Setting only some of them is an error, not a silent fallback, because falling ba
 
 ### What leaves your machine with Azure
 
-Only when you run `wend index --embed`, `wend search --semantic` or `wend recall`: your prompts, the situation you give `wend recall`, and short excerpts of what the agent said and which tools it called before your replies (recall looks those up). Never tool output, and never a whole reply. Text is scanned for secrets first (cloud keys, access tokens, API keys, JWTs, bearer tokens, private keys and URLs with credentials) and matches are replaced before the request is built.
+Only when you run `wend index --embed`, `wend search --semantic` or `wend recall`: your prompts, the situation you give `wend recall`, and, for each of your replies, up to the last 1,000 characters of what the agent said before it and which tools it called (recall looks those up). Never tool output. Text is scanned for secrets first (cloud keys, access tokens, API keys, JWTs, bearer tokens, private keys and URLs with credentials) and matches are replaced before the request is built.
 
 That is pattern matching, not a guarantee. It raises the floor, but it cannot promise that nothing sensitive escapes.
 
