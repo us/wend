@@ -20,9 +20,8 @@ they hate — so next time the assistant gets it right the first time.
 Take it from the user's request (e.g. "marketing video/image generation"). If
 vague, ask one clarifying question.
 
-### 2. Freshen the index & dump
+### 2. Dump the messages
 ```
-wend index --incremental
 wend messages --role user --json > /tmp/wend-profile.json
 ```
 (Skip the dump if `/tmp/wend-profile.json` was just produced this session.)

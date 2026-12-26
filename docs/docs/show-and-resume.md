@@ -148,8 +148,8 @@ wend tree payments
 
 ```text
 /work/payments-api  (2 session(s))
-  ├─ c3d4e5f6  invoice-export  · 4 msgs
   ├─ a1b2c3d4  Idempotent Stripe webhook handler  · 6 msgs
+  ├─ c3d4e5f6  invoice-export  · 4 msgs
 ```
 
-`wend tree` groups sessions by project directory, with the newest session in each project first. Without an argument it lists every project; the optional argument is a project name or a part of its path. The first session shows the alias from the previous step. Worktree and subagent structure shows up here too.
+`wend tree` groups sessions by project directory, with the newest session in each project first. Without an argument it lists every project; the optional argument is a project name or a part of its path. The second session shows the alias from the previous step. Worktree and subagent structure shows up here too.

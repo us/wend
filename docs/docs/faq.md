@@ -9,7 +9,7 @@ No. It reads your transcripts and writes its own index, your aliases (`wend name
 The full list is on the [Privacy](#privacy) page. In short, without a login and without an opt-in build, the only network use is `wend update`, which asks GitHub releases for the newest version. Beyond that:
 
 - A local semantic build downloads its embedding model once. Your text stays on your machine.
-- `wend index --embed` and `wend search --semantic` send text to an Azure endpoint you own, and only when you built with the `azure` feature and set all three Azure variables.
+- `wend index --embed`, `wend search --semantic` and `wend recall` send text to an Azure endpoint you own, but only when you built with the `azure` feature and set all three Azure variables.
 - Once you log in to wend cloud, `search`, `show`, `resume` and `why` go to the cloud by default (`--local` stays on your machine), a search sends its query to the server, and these commands start a background sync of the sources you confirmed. The cloud commands (`login`, `sync`, `share` and the rest) talk to the server you logged in to.
 
 ## Do I have to build or refresh an index?

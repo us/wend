@@ -33,16 +33,13 @@ findings (e.g. "you type short nudges a lot"). The value comes from:
 
 ## Flow
 
-### 1. Freshen the index
-`wend index --incremental`
-
-### 2. Dump every message the user typed, in flow order
+### 1. Dump every message the user typed, in flow order
 `wend messages --role user --json > /tmp/wend-profile.json`
 Real prompts only — tool results, system reminders, slash commands, bracketed
 system markers, and subagent turns are already filtered out. Each row:
 `session_id`, `project`, `title`, `ts`, `line_no`, `text`.
 
-### 3. Shard the whole set (so every message gets read)
+### 2. Shard the whole set (so every message gets read)
 `uv run python "$SKILL/build_sample.py"`
 Writes `/tmp/prof/shard_00.txt`, `shard_01.txt`, … in conversation order, each
 ~400KB — small enough for one agent to read in full. Every message is included;
@@ -50,7 +47,7 @@ skill/plan boilerplate is dropped, and long logs/pastes are cropped to head+tail
 (their middle removed) so a giant paste never has to be read whole. **Note the
 printed `shards=N`** — pass it to the workflow.
 
-### 4. Run the mining workflow
+### 3. Run the mining workflow
 `Workflow({ scriptPath: "$SKILL/mine.mjs", args: { shards: N } })`
 It runs two tracks and returns `{ kept_count, kept, block, insights, context_block }`:
 - **Track 1 — standing rules** (Read → Consolidate → Verify → Synthesize): each
@@ -65,19 +62,19 @@ It runs two tracks and returns `{ kept_count, kept, block, insights, context_blo
 Read the result from the task notification's output file or the workflow's
 `journal.jsonl`.
 
-### 5. Present with evidence
+### 4. Present with evidence
 Show a short table of the kept rules with their real `session_hits` /
 `projects_seen` counts (this is what makes it credible, not cherry-picked), then
 both blocks verbatim. If the synthesizer left a secret/IP/token, generalize it.
 
-### 6. Split: general → global, project-specific → project
+### 5. Split: general → global, project-specific → project
 The global `~/.claude/CLAUDE.md` should hold only CROSS-PROJECT, user-general
 things (how they work, tooling, triggers, style bans). Before writing, strip the
 context block of anything tied to one project (project names, servers, per-repo
 bugs, business economics) — offer to route those to each project's own
 `.claude/CLAUDE.md` separately. Do not put project dossiers in the global file.
 
-### 7. Confirm, then write
+### 6. Confirm, then write
 Ask: add it, revise it, or skip. Only on an explicit yes, ask which file — the
 global `~/.claude/CLAUDE.md` (personal, cross-project — the usual choice) or this
 project's `.claude/CLAUDE.md` — then, for each block (`wend:profile` and

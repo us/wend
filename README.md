@@ -91,7 +91,8 @@ on any query term and lets BM25 rank messages holding more, and rarer, terms
 first; titles still need every term. Re-run on the same queries (31 of the 34
 whose targets could be located again) against a larger 5,226-session index:
 top-1 19%, top-5 26%, top-10 45%, MRR 0.246, 146 ms median per `wend search`
-call. Before that change it required every term in one message and scored 0.000.
+call (measured before a search also looked for new sessions). Before that change
+it required every term in one message and scored 0.000.
 
 Your numbers will differ. The harness is in `plans/`.
 
@@ -107,9 +108,10 @@ wend index --embed
 Setting only some of them is an error rather than a silent fallback, because
 falling back would overwrite every Azure vector in your index.
 
-**What leaves your machine.** Only the prompts *you typed* (never tool output or
-transcripts of Claude's replies), and only when you run `wend index --embed` or
-`wend search --semantic`. Text is scanned for secrets first (AWS keys, GitHub /
+**What leaves your machine.** Only when you run `wend index --embed`,
+`wend search --semantic` or `wend recall`: your prompts, the situation you give
+`wend recall`, and short excerpts of what the agent said and which tools it
+called before your replies. Never tool output. Text is scanned for secrets first (AWS keys, GitHub /
 GitLab / npm / Slack / Google / SendGrid tokens, `sk-`-style API keys, JWTs,
 bearer tokens, `*_TOKEN`/`*_SECRET`/`*_API_KEY` assignments, private-key blocks
 (including fragments split across chunks), and URIs with inline credentials),

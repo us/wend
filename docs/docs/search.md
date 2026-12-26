@@ -41,7 +41,7 @@ wend search "retry budget"
 
 ## Filters
 
-Filters combine with each other and with a query. Every filter applies in every local mode: the index, `--live` and `--semantic`.
+Filters combine with each other and with a query. Every filter works on the index and with `--live`; `--semantic` ignores `--role`.
 
 | Flag | What it does |
 |---|---|
@@ -153,7 +153,7 @@ Setting only some of them is an error, not a silent fallback, because falling ba
 
 ### What leaves your machine with Azure
 
-Only the prompts you typed, never tool output or the model's replies, and only when you run `wend index --embed` or `wend search --semantic`. Text is scanned for secrets first (cloud keys, access tokens, API keys, JWTs, bearer tokens, private keys and URLs with credentials) and matches are replaced before the request is built.
+Only when you run `wend index --embed`, `wend search --semantic` or `wend recall`: your prompts, the situation you give `wend recall`, and short excerpts of what the agent said and which tools it called before your replies (recall looks those up). Never tool output, and never a whole reply. Text is scanned for secrets first (cloud keys, access tokens, API keys, JWTs, bearer tokens, private keys and URLs with credentials) and matches are replaced before the request is built.
 
 That is pattern matching, not a guarantee. It raises the floor, but it cannot promise that nothing sensitive escapes.
 
@@ -170,12 +170,12 @@ wend messages --source claude --limit 3
 ```
 
 ```text
-── [claude] Add a retry budget · services · d4e5f6a7-4444-4ddd-8ddd-000000000004 ──
-add a retry budget of seven, the payment provider rate limits us
+── [claude] Dark mode contrast fixes · web-shop · b2c3d4e5-2222-4bbb-8bbb-000000000002 ──
+the muted text is unreadable in dark mode
+ship it
 
-── [claude] Idempotent Stripe webhook handler · payments-api · a1b2c3d4-1111-4aaa-8aaa-000000000001 ──
-make the stripe webhook idempotent, a retried delivery must never charge twice
-good, also log a warning when we skip a duplicate event
+── [claude] Stream the invoice export · payments-api · c3d4e5f6-3333-4ccc-8ccc-000000000003 ──
+the invoice export runs out of memory
 ```
 
 Add `--tail` with `--limit` to get the most recent messages instead of the oldest, `--role assistant` for the model's side, and `--json` for scripts.
