@@ -13,6 +13,9 @@ jobs:
   check:
     name: fmt + clippy + test
     runs-on: ${{ matrix.os }}
+    env:
+      # As released: on Windows the C runtime is linked in.
+      RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-D warnings -C target-feature=+crt-static' || '-D warnings' }}
     strategy:
       fail-fast: false
       matrix:

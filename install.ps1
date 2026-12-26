@@ -39,15 +39,25 @@
         if ($want -ne $got) { throw 'the download does not match its checksum; nothing was installed' }
 
         Expand-Archive $zip -DestinationPath $tmp -Force
+        $new = Join-Path $tmp 'wend.exe'
+        $version = & $new --version
+        if (-not $version) { throw 'the downloaded wend does not run on this machine; nothing was installed' }
+
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
         $exe = Join-Path $dir 'wend.exe'
-        # A running wend.exe cannot be overwritten, but it can be renamed.
-        Remove-Item "$exe.old" -Force -ErrorAction SilentlyContinue
-        if (Test-Path $exe) { Move-Item $exe "$exe.old" -Force }
-        Move-Item (Join-Path $tmp 'wend.exe') $exe
-        Remove-Item "$exe.old" -Force -ErrorAction SilentlyContinue
+        # A running wend.exe cannot be overwritten, but it can be renamed. One
+        # that still runs keeps its name until a later install.
+        Remove-Item "$exe.*.old" -Force -ErrorAction SilentlyContinue
+        $old = "$exe.$([Guid]::NewGuid()).old"
+        $had = Test-Path $exe
+        if ($had) { Move-Item $exe $old }
+        try { Move-Item $new $exe } catch {
+            if ($had) { Move-Item $old $exe }
+            throw
+        }
+        Remove-Item "$exe.*.old" -Force -ErrorAction SilentlyContinue
 
-        Write-Host "Installed $(& $exe --version) in $dir"
+        Write-Host "Installed $version in $dir"
     } finally {
         Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -63,7 +73,7 @@
         if (($path -split ';') -notcontains $dir) {
             $key.SetValue('Path', (@($path.TrimEnd(';'), $dir) -ne '' -join ';'), 'ExpandString')
             # Tells open programs that the environment changed.
-            [Environment]::SetEnvironmentVariable('WEND_PATH_CHANGED', $null, 'User')
+            [Environment]::SetEnvironmentVariable('WEND_PATH_CHANGED', [NullString]::Value, 'User')
         }
         $key.Close()
         $env:Path = "$env:Path;$dir"

@@ -40,20 +40,14 @@ main() {
   fetch "$BASE/$ASSET.sha256" "$TMP/$ASSET.sha256"
   verify
 
-  case "$ASSET" in
-    *.zip)
-      command -v unzip >/dev/null 2>&1 || die "unzip is needed to unpack $ASSET"
-      unzip -oq "$TMP/$ASSET" -d "$TMP"
-      ;;
-    *) tar -xzf "$TMP/$ASSET" -C "$TMP" ;;
-  esac
-  [ -f "$TMP/$EXE" ] || die "$ASSET holds no $EXE"
-  chmod 755 "$TMP/$EXE"
-  VERSION="$("$TMP/$EXE" --version 2>/dev/null)" || die "the downloaded wend does not run on this system"
+  tar -xzf "$TMP/$ASSET" -C "$TMP"
+  [ -f "$TMP/wend" ] || die "$ASSET holds no wend"
+  chmod 755 "$TMP/wend"
+  VERSION="$("$TMP/wend" --version 2>/dev/null)" || die "the downloaded wend does not run on this system"
 
   mkdir -p "$DIR" 2>/dev/null || die "cannot create $DIR"
   # Copied next to its place, then renamed: a wend that is running keeps its file.
-  { cp "$TMP/$EXE" "$DIR/.$EXE.new" && mv -f "$DIR/.$EXE.new" "$DIR/$EXE"; } 2>/dev/null ||
+  { cp "$TMP/wend" "$DIR/.wend.new" && mv -f "$DIR/.wend.new" "$DIR/wend"; } 2>/dev/null ||
     die "cannot write to $DIR; choose another folder with WEND_INSTALL_DIR"
 
   say "Installed $VERSION in $(short "$DIR")"
@@ -81,7 +75,6 @@ target() {
   if [ "$OS" = Darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
     ARCH=arm64
   fi
-  EXE=wend
   case "$OS/$ARCH" in
     Darwin/arm64) TARGET=aarch64-apple-darwin ;;
     Darwin/x86_64) TARGET=x86_64-apple-darwin ;;
@@ -89,15 +82,11 @@ target() {
     Linux/x86_64 | Linux/amd64) TARGET=x86_64-unknown-linux-musl ;;
     Linux/aarch64 | Linux/arm64) TARGET=aarch64-unknown-linux-musl ;;
     MINGW*/* | MSYS*/* | CYGWIN*/*)
-      TARGET=x86_64-pc-windows-msvc
-      EXE=wend.exe
+      die "on Windows, run this in PowerShell: irm https://wend.usxperiments.com/install.ps1 | iex"
       ;;
     *) die "there is no prebuilt wend for $OS on $ARCH. From source: cargo install --git $REPO wend-cli" ;;
   esac
-  case "$TARGET" in
-    *windows*) ASSET="wend-$TARGET.zip" ;;
-    *) ASSET="wend-$TARGET.tar.gz" ;;
-  esac
+  ASSET="wend-$TARGET.tar.gz"
 }
 
 # Where wend goes: the folder you name, else over the wend you have, else a
@@ -112,10 +101,11 @@ folder() {
     case "$DIR" in "~/"*) DIR="$HOME/${DIR#"~/"}" ;; esac
   elif [ -n "$OLD" ] && [ -w "$(dirname "$OLD")" ]; then
     DIR="$(dirname "$OLD")"
-  elif [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
-    DIR=/usr/local/bin
   else
     DIR="$HOME/.local/bin"
+    case ":$PATH:" in
+      *:/usr/local/bin:*) [ ! -w /usr/local/bin ] || DIR=/usr/local/bin ;;
+    esac
   fi
 }
 
@@ -133,8 +123,7 @@ Check your connection. A release that is minutes old may still be uploading: try
 
 # The archive must be the one the release lists.
 verify() {
-  # "HASH  FILE" from the unix builds, the hash alone from the Windows one.
-  WANT="$(tr -d '\r' <"$TMP/$ASSET.sha256" | awk 'NR == 1 { print tolower($1) }')"
+  WANT="$(awk 'NR == 1 { print $1 }' "$TMP/$ASSET.sha256")"
   if command -v sha256sum >/dev/null 2>&1; then
     GOT="$(sha256sum "$TMP/$ASSET")"
   elif command -v shasum >/dev/null 2>&1; then
@@ -142,8 +131,7 @@ verify() {
   else
     die "sha256sum or shasum is needed to check the download"
   fi
-  # A leading backslash marks an escaped file name (Git for Windows).
-  GOT="$(printf '%s' "$GOT" | awk 'NR == 1 { sub(/^\\/, "", $1); print tolower($1) }')"
+  GOT="${GOT%% *}"
   [ "${#WANT}" -eq 64 ] && [ "$WANT" = "$GOT" ] ||
     die "the download does not match its checksum; nothing was installed"
 }
@@ -153,7 +141,7 @@ finish() {
   case ":$PATH:" in
     *":$DIR:"*)
       NOW="$(command -v wend 2>/dev/null || true)"
-      if [ -n "$NOW" ] && [ "$NOW" != "$DIR/wend" ] && [ "${NOW%.exe}" != "$DIR/wend" ]; then
+      if [ -n "$NOW" ] && [ "$NOW" != "$DIR/wend" ]; then
         say "Another wend comes first on your PATH: $NOW. Remove that one to use this one."
       fi
       say ""
@@ -189,10 +177,16 @@ finish() {
       ADD='fish_add_path "$HOME/.local/bin"'
       LINE="$ADD"
       ;;
-    *) PROFILE="$HOME/.profile" ;;
+    sh | dash | ash | ksh) PROFILE="$HOME/.profile" ;;
+    # A shell whose files and syntax we do not know.
+    *)
+      say ""
+      say "$(short "$DIR") is not on your PATH. Add it there, then run: ${BOLD}wend${RESET}"
+      return
+      ;;
   esac
   say ""
-  if grep -qsF "$ADD" "$PROFILE" ||
+  if grep -qsxF "$ADD" "$PROFILE" ||
     { mkdir -p "$(dirname "$PROFILE")" && printf '\n%s\n' "$ADD" >>"$PROFILE"; } 2>/dev/null; then
     say "New terminals find wend: $(short "$PROFILE") puts $(short "$DIR") on your PATH."
     say "Next, in this one:"

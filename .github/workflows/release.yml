@@ -55,6 +55,9 @@ jobs:
         if: matrix.musl
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Build
+        env:
+          # A clean Windows has no Visual C++ runtime: link it in.
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
         run: cargo build --release --locked -p wend-cli --target ${{ matrix.target }}
       - name: Verify musl binary is static
         if: matrix.musl
