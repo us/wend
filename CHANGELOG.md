@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.3](https://github.com/us/wend/compare/v0.3.2...v0.3.3) (2026-12-26)
+
+
+### Bug Fixes
+
+* **cli:** stop pointing to the unimplemented export command ([cf5aaba](https://github.com/us/wend/commit/cf5aaba536299915a892d1c4ff5a0b4a202b952c))
+* **core:** trace lines written in another worktree of the repository ([79dcac6](https://github.com/us/wend/commit/79dcac6aafc9cf1fc479e958fa7561971c16038e))
+
 ## [0.3.2](https://github.com/us/wend/compare/v0.3.1...v0.3.2) (2026-12-22)
 
 
