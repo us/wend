@@ -6,7 +6,7 @@ name: Release Binaries
 #      release + tag have been created in the same workflow run).
 #   2. Manually via `workflow_dispatch` against an existing tag (recovery).
 #
-# Binaries are the DEFAULT (keyword) build — lean and fully portable (no
+# Binaries are the default (keyword) build: lean and fully portable (no
 # ONNX/ort). Semantic search stays an opt-in source build
 # (`cargo install --features semantic`).
 
@@ -39,6 +39,7 @@ jobs:
           - { os: macos-15-intel, target: x86_64-apple-darwin }
           - { os: ubuntu-latest,  target: x86_64-unknown-linux-gnu }
           - { os: ubuntu-latest,  target: x86_64-unknown-linux-musl, musl: true }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, musl: true }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
     steps:
       - uses: actions/checkout@v4
