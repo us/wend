@@ -12,17 +12,16 @@ The full list is on the [Privacy](#privacy) page. In short, without a login and 
 - `wend index --embed` and `wend search --semantic` send text to an Azure endpoint you own, and only when you built with the `azure` feature and set all three Azure variables.
 - Once you log in to wend cloud, `search`, `show`, `resume` and `why` go to the cloud by default (`--local` stays on your machine), a search sends its query to the server, and these commands start a background sync of the sources you confirmed. The cloud commands (`login`, `sync`, `share` and the rest) talk to the server you logged in to.
 
-## wend says the index is not built
+## Do I have to build or refresh an index?
 
-Run `wend index` once. If you only want a quick answer, `wend search "query" --live` works without an index.
+No. Commands that read your sessions look for new and changed ones first. `wend index` does the same on its own, and is there for a full rebuild or for the extra transcripts its options add.
 
 ## Search finds nothing, but I know the session exists
 
 - Check which tool it came from and whether wend reads that location: `wend doctor` lists the directories. If your sessions live elsewhere, set `WEND_PROJECTS`, `WEND_CODEX_SESSIONS` or `WEND_OPENCODE_DB`.
-- Run `wend index` again, since new sessions are only found after indexing. The SessionStart hook of the [Claude Code plugin](#claude-code-plugin) does this for you.
 - Try fewer words. Titles need every query term, while message text needs only some.
 - Try a stem: `stream` finds `streaming`.
-- Use `--live` to rule out a stale index.
+- Use `--live` to read the raw transcripts instead of the index.
 
 ## `wend resume` printed a command but nothing happened
 
@@ -38,7 +37,7 @@ It would rather say nothing than offer a weak match. Recall compares the situati
 
 ## Does wend work on Windows?
 
-There is a prebuilt Windows binary on the releases page. The one-line installer is for macOS and Linux; on Windows, download the archive and put `wend.exe` on your PATH.
+Yes. In PowerShell: `irm https://wend.usxperiments.com/install.ps1 | iex`. See [Install](#install).
 
 ## Which agents are supported?
 
@@ -50,11 +49,11 @@ Commands that change what you share, such as `share`, `login` and `team` changes
 
 ## What is wend cloud, and can I try it?
 
-It is an optional service for syncing scrubbed sessions and sharing them with a team. It is a closed beta, by invitation only; an invitation comes with an enrollment token and a server address. Without it, every local feature works as described. See [wend cloud: getting started](#cloud-getting-started).
+It is an optional service for syncing scrubbed sessions and sharing them with a team. It is a closed beta: you ask for access on [the wend site](https://wend.usxperiments.com/access) and get an invite link. Without it, every local feature works as described. See [wend cloud: getting started](#cloud-getting-started).
 
 ## How do I remove wend?
 
-Delete the `wend` binary and the index file. `wend doctor` prints the index location. If you installed the plugin, remove it with `claude plugin uninstall wend@wend`.
+See [Remove](#install) at the end of the install page.
 
 ## Something is not working
 

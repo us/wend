@@ -4,9 +4,9 @@ Search and resume your past coding agent sessions: Claude Code, Codex and
 opencode, from the terminal or from inside Claude Code. One binary, MIT.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/us/wend/main/install.sh | sh
-wend index
-wend search "webhook retry"
+curl -fsSL https://wend.usxperiments.com/install.sh | sh
+wend                          # your newest sessions
+wend search webhook retry     # find one by what was said
 ```
 
 - **Find** a session by what was said in it: `wend search "webhook retry"`
@@ -28,38 +28,38 @@ Documentation: [usxperiments.com/wend](https://usxperiments.com/wend/)
 
 ## Install
 
-**One-liner** (prebuilt binary, macOS + Linux):
+macOS and Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/us/wend/main/install.sh | sh
+curl -fsSL https://wend.usxperiments.com/install.sh | sh
 ```
 
-Pin a version with `WEND_VERSION=v0.1.0` or change the target dir with
-`WEND_INSTALL_DIR=~/.local/bin`. On macOS, `curl|sh` installs avoid the
-Gatekeeper quarantine bit (a binary downloaded via the browser would be
-quarantined unless notarized).
+Windows (PowerShell):
 
-**Prebuilt binary (manual):** download the archive for your platform from
-[GitHub Releases](https://github.com/us/wend/releases) (macOS arm64/x64,
-Linux x64 gnu + musl static, Windows x64), unpack, and put `wend` on your PATH.
-These are the lean keyword-only build.
+```powershell
+irm https://wend.usxperiments.com/install.ps1 | iex
+```
 
-**From source:**
+It installs the newest release for your user, checks its checksum and never asks
+for sudo. There is nothing to set up after it: wend reads new sessions by itself
+when you search. [Install](https://usxperiments.com/wend/install/) covers pinning
+a version, another folder, manual download and removal.
+
+From source, with a stable Rust toolchain:
 
 ```bash
-cargo install --path crates/wend-cli   # puts `wend` on your PATH
-wend index                             # build the index (~15s for ~200 sessions, then incremental)
-wend doctor                            # check status
-
-# optional: semantic (meaning-based) search, see below for the two backends
-cargo install --path crates/wend-cli --features semantic
-wend index --embed                     # downloads the e5 model once, embeds your prompts
+cargo install --git https://github.com/us/wend wend-cli
 ```
 
 ## Semantic search
 
 `wend search --semantic` fuses keyword (BM25) with vector similarity over your
 own prompts. Two opt-in backends; the default build has neither.
+
+```bash
+cargo install --git https://github.com/us/wend wend-cli --features semantic
+wend index --embed                     # downloads the model once, embeds your prompts
+```
 
 | build | backend | where your text goes |
 |---|---|---|
@@ -134,7 +134,7 @@ wend messages --limit 50 --tail         # your last 50 typed prompts, oldest-fir
 wend messages --source opencode --role assistant --limit 5 --json
 wend show <id>                          # read a transcript (numbered messages, total shown)
 wend show <id> --count                  # just how many messages
-wend show <id> --range 10:20            # messages 10–20 (also --head N / --tail N)
+wend show <id> --range 10:20            # messages 10 to 20 (also --head N / --tail N)
 wend show <id> --recovered              # surface pre-compaction history the UI hid
 wend resume <id>                        # prints the cd + resume command for that source
 wend name <id> "payment-spike"          # alias a session so you can find it later
@@ -218,7 +218,7 @@ This adds:
   about X?", "recover the compacted history") and calls `wend`,
 - a **`wend-why`** skill for "why is this like this" questions (see above),
 - a **`/wend:search`** command,
-- a **SessionStart hook** that keeps the index fresh in the background,
+- a **SessionStart hook** that reads new sessions in the background,
 - a **SessionEnd hook** that syncs to wend cloud, only when you are logged in.
 
 (The plugin calls the `wend` binary, so install it on your PATH first.)

@@ -7,38 +7,48 @@ One global flag applies everywhere: `-v` (repeat as `-vv`) raises log verbosity.
 ## All commands
 
 ```text
-wend: index, search and resume your coding-agent sessions (Claude Code, Codex, opencode)
+Find and reopen your Claude Code, Codex and opencode sessions
 
-Usage: wend [OPTIONS] <COMMAND>
+Usage: wend [OPTIONS] [COMMAND]
 
-Commands:
-  index     Build or update the local index from Claude Code, Codex, and opencode history
-  search    Search past sessions by keyword
-  recall    Find how you reacted in similar past situations
+  wend           your newest sessions
+  wend search "words you remember"
+
+Find and reopen sessions:
+  search    Find a session by what was said in it
+  show      Read a session
+  resume    Print the command that reopens a session
   recap     What a session was for, and what it left open
-  messages  Dump your own typed messages across all sessions, in flow order
-  show      Show a session transcript by id
-  tree      Show the worktree/subagent topology for a project
-  resume    Print the command to resume a session
-  why       Which session wrote a committed line, and why
-  team      Create and manage teams of wend cloud accounts
-  share     Share this repository's sessions, past and future, with a team
-  unshare   Stop sharing: by share name, or this repository's shares when run inside it
-  login     Connect this machine to wend cloud with a one-time enrollment token
-  logout    Disconnect this machine from wend cloud (revokes its token)
-  devices   The machines on your wend cloud account: list, add one, revoke one
-  web       Sign in to the wend cloud web app from this terminal: opens the browser, or prints the link over SSH or without a display
-  sync      Scrub secrets from your Claude Code and Codex transcripts and upload them to wend cloud
-  offload   Delete local Claude Code and Codex transcripts that wend cloud holds
-  name      Give a session a custom alias (searchable)
-  update    Fetch the newest release and install it over this binary
-  doctor    Report index health, paths, and capabilities
-  help      Print this message or the help of the given subcommand(s)
+  why       Find the session that wrote a line of code, and why
+  tree      List sessions by project and worktree
+  name      Give a session a name you can search for
+  messages  Print the messages you typed, across all sessions
+
+wend cloud (optional):
+  login     Connect this machine with a one-time token
+  sync      Remove secrets from your sessions and upload them
+  web       Open the web app, signed in
+  devices   List your machines, add one, revoke one
+  offload   Delete local transcripts that wend cloud holds a copy of
+  logout    Disconnect this machine and revoke its token
+
+Teams:
+  team      Create a team, add people, list members and shares
+  share     Share a repository's sessions, past and future, with a team
+  unshare   Stop sharing
+
+Setup:
+  index     Update the local index now
+  doctor    Show where wend looks and what it found
+  update    Install the newest release over this one
 
 Options:
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
   -h, --help        Print help
   -V, --version     Print version
+
+Help on one command: wend <COMMAND> --help
+Guide: https://usxperiments.com/wend/
 ```
 
 ## Local commands
@@ -46,17 +56,27 @@ Options:
 ### wend index
 
 ```text
-Build or update the local index from Claude Code, Codex, and opencode history
+Update the local index now.
+
+Commands that read the index update it first, so you only need this for a full rebuild or for the extra transcripts its options add.
 
 Usage: wend index [OPTIONS]
 
 Options:
-      --incremental         Re-index only files whose mtime/size changed
-  -v, --verbose...          Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
-      --include-subagents   Also index subagent transcripts (larger; topology-only by default)
-      --include-compressed  Also index transcripts you compressed (.jsonl.gz). The index grows by about three times their compressed size
-      --embed               Generate embeddings for semantic search (opt-in, slower)
-  -h, --help                Print help
+      --incremental
+          Re-index only files whose mtime/size changed
+
+  -v, --verbose...
+          Print logs to stderr (-vv for more)
+
+      --include-subagents
+          Also index subagent transcripts (larger; topology-only by default)
+
+      --include-compressed
+          Also index transcripts you compressed (.jsonl.gz). The index grows by about three times their compressed size
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ### wend search
@@ -64,20 +84,17 @@ Options:
 See [Search](#search).
 
 ```text
-Search past sessions by keyword
+Find a session by what was said in it
 
-Usage: wend search [OPTIONS] <QUERY>
+Usage: wend search [OPTIONS] <WORDS>...
 
 Arguments:
-  <QUERY>
-          Free-text query
+  <WORDS>...
+          Words you remember; quotes are optional
 
 Options:
-      --semantic
-          Search by meaning. This build has no embeddings and searches by keyword; install with `--features semantic` (or `azure`) to enable it
-
   -v, --verbose...
-          Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+          Print logs to stderr (-vv for more)
 
       --json
           Emit machine-readable JSON (for the skill)
@@ -98,7 +115,7 @@ Options:
           - opencode: Opencode sessions
 
       --live
-          Skip the index and grep the raw transcripts instead. Slower on a huge corpus, but needs no `wend index` first; newest session first
+          Skip the index and read the raw transcripts instead. Slower on a large history; newest session first
 
       --limit <LIMIT>
           Max results
@@ -131,7 +148,7 @@ Options:
 See [Show and resume](#show-and-resume).
 
 ```text
-Show a session transcript by id
+Read a session
 
 Usage: wend show [OPTIONS] <ID>
 
@@ -140,7 +157,7 @@ Arguments:
 
 Options:
       --recovered       Reconstruct and include pre-compaction history
-  -v, --verbose...      Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...      Print logs to stderr (-vv for more)
       --head <HEAD>     Show only the first N messages
       --tail <TAIL>     Show only the last N messages
       --range <RANGE>   Show a 1-based inclusive range, e.g. 10:20 (or 10-20)
@@ -160,7 +177,7 @@ Options:
 See [Show and resume](#show-and-resume).
 
 ```text
-Print the command to resume a session
+Print the command that reopens a session
 
 Usage: wend resume [OPTIONS] <ID>
 
@@ -169,7 +186,7 @@ Arguments:
 
 Options:
       --cloud           Take the session from wend cloud, downloading it here first if this machine does not have it (the default once logged in, when the session is not in the local index)
-  -v, --verbose...      Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...      Print logs to stderr (-vv for more)
       --local           Use the local index only
       --cwd <CWD>       With --cloud: the local checkout to resume in, when the session's original directory does not exist on this machine
       --team <TEAM>     Look only in this team's shared sessions (exact id)
@@ -183,7 +200,7 @@ Options:
 ### wend name
 
 ```text
-Give a session a custom alias (searchable)
+Give a session a name you can search for
 
 Usage: wend name [OPTIONS] <ID> <ALIAS>
 
@@ -192,14 +209,14 @@ Arguments:
   <ALIAS>  Alias text
 
 Options:
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
   -h, --help        Print help
 ```
 
 ### wend tree
 
 ```text
-Show the worktree/subagent topology for a project
+List sessions by project and worktree
 
 Usage: wend tree [OPTIONS] [PROJECT]
 
@@ -207,7 +224,7 @@ Arguments:
   [PROJECT]  Project name or path filter (optional)
 
 Options:
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
   -h, --help        Print help
 ```
 
@@ -231,7 +248,7 @@ Options:
           Show every parsed section, not just intent and pending work
 
   -v, --verbose...
-          Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+          Print logs to stderr (-vv for more)
 
       --json
           Emit machine-readable JSON (for the skill)
@@ -242,7 +259,7 @@ Options:
 
 ### wend recall
 
-Needs a build with semantic search. See [Recall and recap](#recall-and-recap).
+Needs a build with semantic search; `wend --help` lists it only there. See [Recall and recap](#recall-and-recap).
 
 ```text
 Find how you reacted in similar past situations.
@@ -260,7 +277,7 @@ Options:
           Emit machine-readable JSON (for the skill)
 
   -v, --verbose...
-          Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+          Print logs to stderr (-vv for more)
 
       --limit <LIMIT>
           Max precedents
@@ -274,7 +291,7 @@ Options:
 ### wend messages
 
 ```text
-Dump your own typed messages across all sessions, in flow order.
+Print the messages you typed, across all sessions.
 
 Real prompts only: tool results, system reminders, and slash commands are excluded (same filter the semantic index uses). For self-analysis.
 
@@ -291,7 +308,7 @@ Options:
           [default: user]
 
   -v, --verbose...
-          Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+          Print logs to stderr (-vv for more)
 
       --source <SOURCE>
           Only dump sessions from one source: `claude`, `codex`, or `opencode`
@@ -319,7 +336,7 @@ Options:
 See [Why is this line here](#why).
 
 ```text
-Which session wrote a committed line, and why.
+Find the session that wrote a line of code, and why.
 
 Run inside the repository. Only hashes of the commit's lines around the target leave this machine, never code or file names.
 
@@ -334,7 +351,7 @@ Options:
           Only this team's shared sessions
 
   -v, --verbose...
-          Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+          Print logs to stderr (-vv for more)
 
       --local
           Only this machine's index, even when logged in
@@ -362,32 +379,32 @@ Arguments:
 
 Options:
       --format <FORMAT>  Output format [default: md]
-  -v, --verbose...       Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...       Print logs to stderr (-vv for more)
   -h, --help             Print help
 ```
 
 ### wend doctor
 
 ```text
-Report index health, paths, and capabilities
+Show where wend looks and what it found
 
 Usage: wend doctor [OPTIONS]
 
 Options:
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
   -h, --help        Print help
 ```
 
 ### wend update
 
 ```text
-Fetch the newest release and install it over this binary
+Install the newest release over this one
 
 Usage: wend update [OPTIONS]
 
 Options:
       --check       Only report what the newest release is, changing nothing
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
   -h, --help        Print help
 ```
 
@@ -400,14 +417,14 @@ These need a wend cloud account. See [Teams and sharing](#teams-and-sharing).
 See [Cloud getting started](#cloud-getting-started).
 
 ```text
-Connect this machine to wend cloud with a one-time enrollment token
+Connect this machine with a one-time token
 
 Usage: wend login [OPTIONS]
 
 Options:
       --enroll [<ENROLL>]          Enrollment token (or set WEND_ENROLL_TOKEN)
-  -v, --verbose...                 Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
-      --server <SERVER>            Server URL you were given (https; plain http only for localhost)
+  -v, --verbose...                 Print logs to stderr (-vv for more)
+      --server <SERVER>            Another server (https; plain http only for localhost). Default: https://wend.usxperiments.com
       --device-name <DEVICE_NAME>  Name shown for this device in the device list
   -h, --help                       Print help
 ```
@@ -415,12 +432,12 @@ Options:
 ### wend logout
 
 ```text
-Disconnect this machine from wend cloud (revokes its token)
+Disconnect this machine and revoke its token
 
 Usage: wend logout [OPTIONS]
 
 Options:
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
   -h, --help        Print help
 ```
 
@@ -429,7 +446,7 @@ Options:
 See [wend cloud: getting started](#cloud-getting-started).
 
 ```text
-The machines on your wend cloud account: list, add one, revoke one
+List your machines, add one, revoke one
 
 Usage: wend devices [OPTIONS] [COMMAND]
 
@@ -439,7 +456,7 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
   -h, --help        Print help
 ```
 
@@ -450,14 +467,21 @@ Options:
 See [wend cloud: getting started](#cloud-getting-started).
 
 ```text
-Sign in to the wend cloud web app from this terminal: opens the browser, or prints the link over SSH or without a display
+Open the web app, signed in.
+
+Opens the browser, or prints the link over SSH or without a display.
 
 Usage: wend web [OPTIONS]
 
 Options:
-      --print       Print the sign-in link instead of opening the browser
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
-  -h, --help        Print help
+      --print
+          Print the sign-in link instead of opening the browser
+
+  -v, --verbose...
+          Print logs to stderr (-vv for more)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ### wend sync
@@ -465,15 +489,24 @@ Options:
 See [Privacy](#privacy).
 
 ```text
-Scrub secrets from your Claude Code and Codex transcripts and upload them to wend cloud
+Remove secrets from your sessions and upload them.
+
+Asks before the first upload of each source; --dry-run uploads nothing.
 
 Usage: wend sync [OPTIONS]
 
 Options:
-      --dry-run     Show what would be redacted and uploaded; upload nothing
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
-      --yes         Confirm uploading sources this device has not uploaded before
-  -h, --help        Print help
+      --dry-run
+          Show what would be redacted and uploaded; upload nothing
+
+  -v, --verbose...
+          Print logs to stderr (-vv for more)
+
+      --yes
+          Confirm uploading sources this device has not uploaded before
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ### wend offload
@@ -481,13 +514,13 @@ Options:
 See [Offload](#offload).
 
 ```text
-Delete local Claude Code and Codex transcripts that wend cloud holds
+Delete local transcripts that wend cloud holds a copy of
 
 Usage: wend offload [OPTIONS] --older-than <OLDER_THAN>
 
 Options:
       --older-than <OLDER_THAN>  Only transcripts untouched for at least this many days
-  -v, --verbose...               Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...               Print logs to stderr (-vv for more)
       --dry-run                  Show what would be deleted and what is lost; delete nothing
       --yes                      Skip the confirmation
   -h, --help                     Print help
@@ -498,13 +531,13 @@ Options:
 See [Teams and sharing](#teams-and-sharing).
 
 ```text
-Share this repository's sessions, past and future, with a team
+Share a repository's sessions, past and future, with a team
 
 Usage: wend share [OPTIONS]
 
 Options:
       --team <TEAM>  The team (needed when you are in more than one)
-  -v, --verbose...   Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...   Print logs to stderr (-vv for more)
       --folder       Share every session started in this folder or below it, on this machine, instead of a git repository's
       --yes          Skip the confirmation (read the preview first)
   -h, --help         Print help
@@ -513,18 +546,28 @@ Options:
 ### wend unshare
 
 ```text
-Stop sharing: by share name, or this repository's shares when run inside it
+Stop sharing.
+
+By share name, or this repository's shares when run inside it.
 
 Usage: wend unshare [OPTIONS] [NAME]
 
 Arguments:
-  [NAME]  Share name or id, as `wend team ls` prints it. Without one: every share of yours that covers this folder, after a confirmation
+  [NAME]
+          Share name or id, as `wend team ls` prints it. Without one: every share of yours that covers this folder, after a confirmation
 
 Options:
-      --team <TEAM>  Only this team
-  -v, --verbose...   Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
-      --yes          Remove the covering shares without asking
-  -h, --help         Print help
+      --team <TEAM>
+          Only this team
+
+  -v, --verbose...
+          Print logs to stderr (-vv for more)
+
+      --yes
+          Remove the covering shares without asking
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ### wend devices add
@@ -535,7 +578,7 @@ Print a 10-minute token and the command that adds a new machine
 Usage: wend devices add [OPTIONS]
 
 Options:
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
   -h, --help        Print help
 ```
 
@@ -550,14 +593,14 @@ Arguments:
   <ID>  The device id, as `wend devices` lists it
 
 Options:
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
   -h, --help        Print help
 ```
 
 ### wend team
 
 ```text
-Create and manage teams of wend cloud accounts
+Create a team, add people, list members and shares
 
 Usage: wend team [OPTIONS] <COMMAND>
 
@@ -572,7 +615,7 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
   -h, --help        Print help
 ```
 
@@ -587,7 +630,7 @@ Arguments:
   <NAME>  Team name
 
 Options:
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
   -h, --help        Print help
 ```
 
@@ -602,7 +645,7 @@ Arguments:
   <TEAM> <EMAIL>...  [TEAM] EMAIL
 
 Options:
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
   -h, --help        Print help
 ```
 
@@ -617,7 +660,7 @@ Arguments:
   [TEAM]  Team name (needed when several are waiting)
 
 Options:
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
   -h, --help        Print help
 ```
 
@@ -632,7 +675,7 @@ Arguments:
   <TEAM> <EMAIL>...  [TEAM] EMAIL
 
 Options:
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
   -h, --help        Print help
 ```
 
@@ -647,7 +690,7 @@ Arguments:
   [TEAM]  Team name
 
 Options:
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
   -h, --help        Print help
 ```
 
@@ -662,7 +705,7 @@ Arguments:
   [TEAM]  Team name
 
 Options:
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
       --yes         Skip the confirmation
   -h, --help        Print help
 ```
@@ -678,7 +721,7 @@ Arguments:
   [TEAM]  Only this team
 
 Options:
-  -v, --verbose...  Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+  -v, --verbose...  Print logs to stderr (-vv for more)
   -h, --help        Print help
 ```
 

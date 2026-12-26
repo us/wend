@@ -18,7 +18,7 @@ The first command adds the wend repository as a plugin marketplace; the second i
 - **The `find` skill.** It fires on natural questions: "where was that chat about X?", "I can't find the conversation where we fixed Y", "recover the compacted history", "resume that session". It turns the question into a `wend search`, lists the results with their ids, and can read, resume or label one. It also handles team questions such as "what did a teammate try?" with `wend search --team`.
 - **The `wend-why` skill.** It answers "why is this like this?" and "who decided Y?". It runs `wend why` for a specific line, or `wend search` for a design choice, and cites the session behind every claim. If nothing explains it, it says there is no record instead of guessing.
 - **The `/wend:search` command.** A direct way to search: `/wend:search stripe webhook` runs the search and presents a numbered list with titles, projects, snippets and ids.
-- **Two session hooks.** A SessionStart hook keeps the index fresh; a SessionEnd hook syncs to wend cloud for people who are logged in (it does nothing otherwise). Details below.
+- **Two session hooks.** A SessionStart hook reads new sessions in the background; a SessionEnd hook syncs to wend cloud for people who are logged in (it does nothing otherwise). Details below.
 
 The plugin also bundles two optional skills, `profile` and `skill-forge`, that mine your message history to write a CLAUDE.md block or a topic skill. They can write files, so they run only when you ask for them by name. They are not covered here.
 
@@ -26,7 +26,7 @@ The plugin also bundles two optional skills, `profile` and `skill-forge`, that m
 
 Each skill declares exactly which commands it may call, and it never runs anything else. The commands are not all read-only, so here is what each one does.
 
-- `wend search`: reads the local index. When you are logged in to wend cloud it searches the cloud instead, which sends the query to the server, and with `--team` it searches your teams. See [Privacy](#privacy).
+- `wend search`: updates and reads the local index. When you are logged in to wend cloud it searches the cloud instead, which sends the query to the server, and with `--team` it searches your teams. See [Privacy](#privacy).
 - `wend show`: reads a transcript from the local index, or from the cloud or a team when the session is not on this machine.
 - `wend tree`: reads the local index.
 - `wend resume`: prints the resume command. For a session that lives only in your cloud it also downloads the transcript to this machine first. It does not run the command.
@@ -45,7 +45,7 @@ Two safety rules apply to everything a skill reads:
 
 ## The SessionStart hook
 
-When a Claude Code session starts, the hook runs `wend index --incremental` in the background and returns immediately. Your first search of the day sees yesterday's sessions without you running `wend index`. It prints nothing and does nothing if `wend` is not installed.
+When a Claude Code session starts, the hook runs `wend index --incremental` in the background and returns immediately. Searches read new sessions by themselves; the hook only does that work earlier, so the first search of the day is quick. It prints nothing and does nothing if `wend` is not installed.
 
 ## The SessionEnd hook
 

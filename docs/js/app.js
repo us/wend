@@ -24,14 +24,6 @@ function markdownUrl(slug) {
 
 // ========== Render Navbar ==========
 function renderNavbar() {
-  // Logo: image or text
-  const logoEl = document.querySelector(".logo");
-  if (config.logo) {
-    logoEl.innerHTML = `<img src="${config.logo}" alt="${config.name}" class="logo-img" />`;
-  } else {
-    logoEl.textContent = config.name;
-  }
-
   document.title = config.description
     ? `${config.name} | ${config.description}`
     : config.name;
@@ -134,19 +126,20 @@ function showContentSkeleton() {
 // ========== Code Copy Buttons ==========
 function addCodeCopyButtons(container) {
   if (!features.codeCopyButtons) return;
-  container.querySelectorAll("pre").forEach((pre) => {
+  // Commands are there to be copied; the output under them is not.
+  container.querySelectorAll('pre:not([data-lang="text"])').forEach((pre) => {
     pre.style.position = "relative";
     const btn = document.createElement("button");
     btn.className = "code-copy-btn";
-    btn.textContent = "COPY";
+    btn.textContent = "Copy";
     btn.setAttribute("aria-label", "Copy code");
     btn.addEventListener("click", () => {
       const code = pre.querySelector("code");
-      navigator.clipboard.writeText(code ? code.textContent : pre.textContent);
-      btn.textContent = "COPIED";
+      navigator.clipboard.writeText((code || pre).textContent.trimEnd());
+      btn.textContent = "Copied";
       btn.classList.add("copied");
       setTimeout(() => {
-        btn.textContent = "COPY";
+        btn.textContent = "Copy";
         btn.classList.remove("copied");
       }, 2000);
     });

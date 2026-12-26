@@ -100,7 +100,7 @@ wend search "invoice" --live
     The export loads every invoice into memory. I will stream rows in pages of 500. Bash grep -rn export src/invoices
 ```
 
-`--live` skips the index and greps the raw transcripts, newest session first. It needs no `wend index` first and is the quickest way to try wend. On a large history it is slower than the index.
+`--live` skips the index and greps the raw transcripts, newest session first. It is there for a one-off look; on a large history it is slower than the index.
 
 Every filter works in live mode too. A live search is local and keyword-only, so it cannot be combined with `--semantic`, `--cloud` or `--team`.
 

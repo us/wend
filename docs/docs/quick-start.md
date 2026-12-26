@@ -1,40 +1,48 @@
 # Quick start
 
-Five minutes from a fresh install to resuming an old session. It assumes `wend` is already on your PATH; if not, start at [Install](#install). The outputs below come from running wend on a small sample set of four sessions.
+From nothing to an old session, open again. The outputs come from a small sample set of four sessions.
 
-## 1. Check what wend can see
+## 1. Install
 
 ```bash
-wend doctor
+curl -fsSL https://wend.usxperiments.com/install.sh | sh
 ```
 
-The first lines list the directories wend reads and where its own index will live. Once the index exists, the last three lines give the totals:
+On Windows, use the PowerShell line on the [Install](#install) page.
+
+## 2. See your sessions
+
+```bash
+wend
+```
 
 ```text
-sessions:     4 (claude: 4)
-messages:     17
-semantic:     not in this build (rebuild with --features semantic or --features azure) (0 chunk(s) embedded)
+4 sessions on this machine (Claude Code 4)
+
+a1b2c3d4  2h ago     Idempotent Stripe webhook handler · payments-api
+d4e5f6a7  1d ago     Add a retry budget · services
+c3d4e5f6  3d ago     Stream the invoice export · payments-api
+b2c3d4e5  6d ago     Dark mode contrast fixes · web-shop
+
+Find one by what was said  wend search "words you remember"
+Read one                   wend show a1b2c3d4
+Reopen one                 wend resume a1b2c3d4
+Every command              wend --help
 ```
 
-If your sessions are not in the default places, set `WEND_PROJECTS`, `WEND_CODEX_SESSIONS` or `WEND_OPENCODE_DB` first. See [Install](#install).
+There is nothing to build first. The first run reads your whole history; later runs read only what changed.
 
-## 2. Build the index
-
-```bash
-wend index
-```
-
-This reads every session once. Later runs only re-read what changed, and the [Claude Code plugin](#claude-code-plugin) can do it for you at the start of each session.
-
-## 3. Find a session
+## 3. Find one
 
 ```bash
-wend search "webhook"
+wend search webhook retry
 ```
 
 ```text
 1. [claude|payments-api] Idempotent Stripe webhook handler · a1b2c3d4-1111-4aaa-8aaa-000000000001
-    Idempotent Stripe [webhook] handler
+    make the stripe [webhook] idempotent, a [retried] delivery must never charge twice
+2. [claude|services] Add a retry budget · d4e5f6a7-4444-4ddd-8ddd-000000000004
+    Seven [retries] with a 250 ms backoff keeps us under the provider…
 ```
 
 Each hit shows the tool and project, the title, the full session id and a snippet with your words marked. More ways to narrow a search are on the [Search](#search) page.
@@ -64,7 +72,7 @@ I will store each processed event id and skip duplicates.
 
 This session was compacted, so resuming it does not show its first messages. `wend show a1b2 --recovered` marks them and shows where the compaction happened, and `wend recap a1b2` shows what it was for and what it left open. See [Show and resume](#show-and-resume) and [Recall and recap](#recall-and-recap).
 
-## 5. Resume it
+## 5. Reopen it
 
 ```bash
 wend resume a1b2
@@ -89,4 +97,4 @@ The alias is searchable, so `wend search payment-webhook` finds it from now on.
 - [Claude Code plugin](#claude-code-plugin): ask for sessions in plain language from inside Claude Code.
 - [Why is this line here](#why): trace a committed line back to the session that wrote it.
 - [wend cloud: getting started](#cloud-getting-started): sync and share sessions, if you have an invitation.
-- [Troubleshooting](#troubleshooting) if something does not behave as described here.
+- [Troubleshooting](#troubleshooting) if `wend` shows no sessions, or something behaves differently than here.
