@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.0](https://github.com/us/wend/compare/v0.4.0...v0.5.0) (2026-12-26)
+
+
+### Features
+
+* install without sudo, on Windows and on Linux arm64 ([cd7dc9b](https://github.com/us/wend/commit/cd7dc9b7e9bd68ceaab4b184b936eddb1732f7d8))
+* show your sessions on the first run, without `wend index` ([a410b9a](https://github.com/us/wend/commit/a410b9a173b6be9919c5becd24a127cbcbcc453e))
+
+
+### Bug Fixes
+
+* count half-embedded sessions as not searched by meaning ([9c098f8](https://github.com/us/wend/commit/9c098f8f1e3f664a34b913bfb01f8e59abc4ffc3))
+* install on a Windows without the Visual C++ runtime ([8a42303](https://github.com/us/wend/commit/8a42303d9df569aef16cd8a38343b80b91abacda))
+* let several wend processes update the index at once ([6829898](https://github.com/us/wend/commit/68298983e9f9c5eb6a26031d6f7e8cd067e08839))
+
 ## [0.4.0](https://github.com/us/wend/compare/v0.3.3...v0.4.0) (2026-12-26)
 
 
