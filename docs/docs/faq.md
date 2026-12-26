@@ -30,7 +30,7 @@ That is by design. `wend resume` only prints the command, so run it yourself. A 
 
 ## What is the difference between `--recovered` and `recap`?
 
-`wend show ID --recovered` rebuilds the messages that a compaction hid, so you can read the original conversation. `wend recap ID` is the short version: it reads the summary Claude Code wrote at the compaction and shows the original request and what was left to do.
+`wend show ID --recovered` prints the whole conversation and marks the messages from before a compaction. `wend recap ID` is the short version: it reads the summary Claude Code wrote at the compaction and shows the original request and what was left to do.
 
 ## Why does `wend recall` say there is no confident precedent?
 

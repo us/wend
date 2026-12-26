@@ -62,7 +62,7 @@ Streaming export is in place and the header row is unchanged.
 
 ## Recover history the UI hid
 
-When a Claude Code session is compacted, the live interface keeps only a summary. The original messages are still in the transcript on disk, and `--recovered` puts them back, marked so you can tell them from what the UI shows.
+When a Claude Code session is compacted, Claude goes on from a summary, and a session you resume later does not show the earlier messages. They are still in the transcript on disk. `wend show` prints them either way; `--recovered` marks them, shows where the compaction happened and includes its summary.
 
 ```bash
 wend show a1b2 --recovered
