@@ -34,10 +34,11 @@ wend cloud (optional):
 
 Teams:
   team      Create a team, add people, list members and shares
-  share     Share a repository's sessions, past and future, with a team
+  share     Share a repository's sessions, or one session, with a team
   unshare   Stop sharing
 
 Setup:
+  setup     Add wend to Claude Code, Codex and opencode, or update it there
   index     Update the local index now
   doctor    Show where wend looks and what it found
   update    Install the newest release over this one
@@ -52,6 +53,21 @@ Guide: https://usxperiments.com/wend/
 ```
 
 ## Local commands
+
+### wend setup
+
+The installer runs this too. See [Install](#install).
+
+```text
+Add wend to Claude Code, Codex and opencode, or update it there
+
+Usage: wend setup [OPTIONS]
+
+Options:
+  -v, --verbose...  Print logs to stderr (-vv for more)
+      --yes         Add it without asking
+  -h, --help        Print help
+```
 
 ### wend index
 
@@ -531,16 +547,31 @@ Options:
 See [Teams and sharing](#teams-and-sharing).
 
 ```text
-Share a repository's sessions, past and future, with a team
+Share a repository's sessions, or one session, with a team.
 
-Usage: wend share [OPTIONS]
+Without a session: this repository's, past and future.
+
+Usage: wend share [OPTIONS] [SESSION]
+
+Arguments:
+  [SESSION]
+          Share only this session (id or its start, as `wend search` prints it). Uploads that one session, after a preview, and prints a link for the team
 
 Options:
-      --team <TEAM>  The team (needed when you are in more than one)
-  -v, --verbose...   Print logs to stderr (-vv for more)
-      --folder       Share every session started in this folder or below it, on this machine, instead of a git repository's
-      --yes          Skip the confirmation (read the preview first)
-  -h, --help         Print help
+      --team <TEAM>
+          The team (needed when you are in more than one)
+
+  -v, --verbose...
+          Print logs to stderr (-vv for more)
+
+      --folder
+          Share every session started in this folder or below it, on this machine, instead of a git repository's
+
+      --yes
+          Skip the confirmation (read the preview first)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ### wend unshare
@@ -548,13 +579,13 @@ Options:
 ```text
 Stop sharing.
 
-By share name, or this repository's shares when run inside it.
+By share name or session id, or this repository's shares when run inside it.
 
 Usage: wend unshare [OPTIONS] [NAME]
 
 Arguments:
   [NAME]
-          Share name or id, as `wend team ls` prints it. Without one: every share of yours that covers this folder, after a confirmation
+          Share name or id, or a shared session's id, as `wend team ls` prints it. Without one: every share of yours that covers this folder, after a confirmation
 
 Options:
       --team <TEAM>

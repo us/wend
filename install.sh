@@ -51,6 +51,7 @@ main() {
     die "cannot write to $DIR; choose another folder with WEND_INSTALL_DIR"
 
   say "Installed $VERSION in $(short "$DIR")"
+  agents
   finish
 }
 
@@ -134,6 +135,19 @@ verify() {
   GOT="${GOT%% *}"
   [ "${#WANT}" -eq 64 ] && [ "$WANT" = "$GOT" ] ||
     die "the download does not match its checksum; nothing was installed"
+}
+
+# Asks whether Claude Code, Codex and opencode get wend too. Only with a
+# person at the terminal: a script never changes anyone's agents.
+agents() {
+  [ -t 1 ] && (: </dev/tty) 2>/dev/null || return 0
+  # A wend before 0.6.0 has no setup.
+  "$DIR/wend" setup --help >/dev/null 2>&1 || return 0
+  say ""
+  # Ctrl-C here ends the question, not the installation.
+  trap : INT
+  "$DIR/wend" setup </dev/tty || true
+  trap 'exit 130' INT
 }
 
 # The one next command, and what it takes for the shell to find it.

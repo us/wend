@@ -69,7 +69,7 @@ const GROUPS: [(&str, &[&str]); 4] = [
         &["login", "sync", "web", "devices", "offload", "logout"],
     ),
     ("Teams", &["team", "share", "unshare"]),
-    ("Setup", &["index", "doctor", "update"]),
+    ("Setup", &["setup", "index", "doctor", "update"]),
 ];
 
 /// `wend search webhook --team acme` would search for "webhook acme" in every
@@ -392,8 +392,15 @@ pub enum Command {
         #[command(subcommand)]
         action: TeamAction,
     },
-    /// Share a repository's sessions, past and future, with a team.
+    /// Share a repository's sessions, or one session, with a team.
+    ///
+    /// Without a session: this repository's, past and future.
     Share {
+        /// Share only this session (id or its start, as `wend search` prints
+        /// it). Uploads that one session, after a preview, and prints a link
+        /// for the team.
+        #[arg(conflicts_with = "folder")]
+        session: Option<String>,
         /// The team (needed when you are in more than one).
         #[arg(long)]
         team: Option<String>,
@@ -407,10 +414,12 @@ pub enum Command {
     },
     /// Stop sharing.
     ///
-    /// By share name, or this repository's shares when run inside it.
+    /// By share name or session id, or this repository's shares when run
+    /// inside it.
     Unshare {
-        /// Share name or id, as `wend team ls` prints it. Without one: every
-        /// share of yours that covers this folder, after a confirmation.
+        /// Share name or id, or a shared session's id, as `wend team ls`
+        /// prints it. Without one: every share of yours that covers this
+        /// folder, after a confirmation.
         name: Option<String>,
         /// Only this team.
         #[arg(long)]
@@ -419,6 +428,10 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// `/wend:share` in Claude Code: the plugin's hook pipes in what the
+    /// person typed.
+    #[command(hide = true)]
+    ShareHook,
     /// Connect this machine with a one-time token.
     Login {
         /// Enrollment token (or set WEND_ENROLL_TOKEN).
@@ -490,6 +503,12 @@ pub enum Command {
         id: String,
         /// Alias text.
         alias: String,
+    },
+    /// Add wend to Claude Code, Codex and opencode, or update it there.
+    Setup {
+        /// Add it without asking.
+        #[arg(long)]
+        yes: bool,
     },
     /// Install the newest release over this one.
     Update {

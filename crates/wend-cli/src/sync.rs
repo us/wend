@@ -22,6 +22,8 @@ use wend_core::{config, index};
 
 use crate::cloud::{json_or_error, write_private, Client, ServerError};
 
+pub(crate) mod one;
+
 /// The server refuses bigger uploads.
 const MAX_UPLOAD: usize = 64 << 20;
 /// The server refuses (413) transcripts that decompress to more than this.
@@ -165,18 +167,19 @@ fn opencode_changed(known: &Known, export: bool) -> Result<(Vec<Candidate>, usiz
         is_changed && export
     };
     let exports = index::opencode::export_sessions(&db, &keep)?;
-    let out = exports
-        .into_iter()
-        .map(|e| Candidate {
-            key: index::opencode::opencode_file_path(&e.id),
-            path: None,
-            mtime: e.time_updated.saturating_mul(1_000_000),
-            size: 0,
-            bytes: Some(e.bytes),
-            kind: Kind::Opencode,
-        })
-        .collect();
+    let out = exports.into_iter().map(opencode_candidate).collect();
     Ok((out, changed.get()))
+}
+
+fn opencode_candidate(e: index::opencode::Export) -> Candidate {
+    Candidate {
+        key: index::opencode::opencode_file_path(&e.id),
+        path: None,
+        mtime: e.time_updated.saturating_mul(1_000_000),
+        size: 0,
+        bytes: Some(e.bytes),
+        kind: Kind::Opencode,
+    }
 }
 
 /// Split candidates into work and the reasons others are skipped.
@@ -1158,7 +1161,7 @@ enum Mode {
     Background,
 }
 
-fn server_status(e: &anyhow::Error) -> Option<u16> {
+pub(crate) fn server_status(e: &anyhow::Error) -> Option<u16> {
     e.downcast_ref::<ServerError>().map(|s| s.status)
 }
 

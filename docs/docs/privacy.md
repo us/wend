@@ -76,7 +76,9 @@ To the Azure resource you own: your prompts, the situation you give `wend recall
 
 ## Sharing with a team
 
-A share exposes the matching sessions to the members of that team. Before it shares anything, `wend share` shows who is in the team and what would be shared, and asks you to confirm. Teammates never see the absolute paths of your folders. Transcripts themselves can contain file paths, though, so read the preview.
+A share exposes the matching sessions to the members of that team. Before it shares anything, `wend share` shows who is in the team and what would be shared, and asks you to confirm. Teammates never see the absolute paths of your folders. Transcripts themselves can contain file paths, though, and Claude Code also records your CLAUDE.md files and hook output in them, so read the preview.
+
+Sharing one session, with `wend share SESSION_ID` or `/wend:share` in Claude Code, uploads that session even when this device never confirmed its source, because you asked for exactly that one. It goes through the same scrubbing, the preview lists what was removed, and no other session is uploaded or added to sync.
 
 ## The remaining risk
 
@@ -90,4 +92,4 @@ So treat the dry run as a check you read, not a guarantee you rely on. If a sess
 
 ## Commands that cannot be driven by an agent
 
-`login`, `share`, `offload`, `web`, `devices add` and `devices revoke`, the `team` commands that change membership, forking a teammate's session and a first `sync --yes` only run from a terminal, so an agent that runs with pre-approved permissions cannot be talked into them. An agent with unrestricted shell access can still do anything you can, so this is a seat belt, not a lock.
+`login`, `share`, `offload`, `web`, `devices add` and `devices revoke`, the `team` commands that change membership, forking a teammate's session and a first `sync --yes` only run from a terminal, so an agent that runs with pre-approved permissions cannot be talked into them. `/wend:share` in Claude Code is answered only when you type it yourself, not in `claude -p`. An agent with unrestricted shell access can still do anything you can, so this is a seat belt, not a lock.

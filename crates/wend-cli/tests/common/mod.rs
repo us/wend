@@ -12,7 +12,8 @@ pub struct Seen {
 }
 
 /// Answers by request line prefix (a reply `"409 {...}"` sets the status);
-/// records every request.
+/// records every request. `{hash}` in a reply is the hash of the last upload,
+/// empty before one.
 pub fn fake_server(replies: Vec<(&'static str, String)>) -> (String, Arc<Mutex<Vec<Seen>>>) {
     use std::io::{BufRead, BufReader, Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -49,6 +50,15 @@ pub fn fake_server(replies: Vec<(&'static str, String)>) -> (String, Arc<Mutex<V
                 .iter()
                 .find(|(prefix, _)| first.starts_with(prefix))
                 .map_or("{}".to_string(), |(_, r)| r.clone());
+            let hash = {
+                let log = log.lock().unwrap();
+                let sent = log.iter().rev().filter_map(|s| {
+                    let rest = s.headers.split_once("x-wend-hash: ")?.1;
+                    rest.lines().next().map(|h| h.trim().to_string())
+                });
+                sent.take(1).next().unwrap_or_default()
+            };
+            let reply = reply.replace("{hash}", &hash);
             let (status, reply) = match reply.split_once(' ') {
                 Some((code, body)) if code.len() == 3 && code.parse::<u16>().is_ok() => {
                     (code.to_string(), body.to_string())

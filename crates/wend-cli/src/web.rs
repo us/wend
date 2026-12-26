@@ -8,23 +8,11 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::cli::DevicesAction;
-use crate::cloud::{yes_no, Client, ServerError};
+use crate::cloud::{unsupported, yes_no, Client, ServerError};
 use crate::render::safe;
 
 fn say(line: &str) {
     println!("{}", safe(line));
-}
-
-/// A 404 with no `{"error"}` body is a server without the route: say so
-/// instead of "not found". A 404 that names an error (a device that is not
-/// yours) passes through.
-fn unsupported(cmd: &str) -> impl Fn(anyhow::Error) -> anyhow::Error + '_ {
-    move |e| match e.downcast_ref::<ServerError>() {
-        Some(se) if se.status == 404 && se.body.get("error").is_none() => {
-            anyhow!("this wend cloud server does not support `{cmd}` yet")
-        }
-        _ => e,
-    }
 }
 
 /// The server sends times in epoch seconds.

@@ -40,6 +40,7 @@ fn widening_commands_refuse_without_a_terminal() {
     let home = tempfile::tempdir().unwrap();
     let guarded: &[&[&str]] = &[
         &["share", "--yes"],
+        &["share", ID, "--yes"],
         &["team", "create", "core"],
         &["team", "add", "core", "a@b.io"],
         &["team", "accept"],
@@ -243,4 +244,63 @@ fn the_plugin_pre_approves_only_read_only_wend_commands() {
         }
     }
     assert!(seen >= 4, "found {seen} allowlists");
+}
+
+/// The share skill reaches a model as text only: it can run nothing, and
+/// Claude Code never picks it by itself.
+#[test]
+fn the_share_skill_approves_no_command() {
+    let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin");
+    let skill = std::fs::read_to_string(plugin.join("skills/share/SKILL.md")).unwrap();
+    assert!(skill.contains("\ndisable-model-invocation: true\n"));
+    assert!(!skill.contains("allowed-tools"));
+}
+
+/// An agent that pipes something into `wend share-hook` from its shell is
+/// refused; every other command passes without a word.
+#[cfg(unix)]
+#[test]
+fn an_agents_shell_may_not_answer_for_the_person() {
+    use std::io::Write;
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/hooks/no-agent-share.sh");
+    let run = |command: &str| {
+        let mut child = Command::new(&script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = serde_json::json!({"tool_name":"Bash","tool_input":{"command":command}});
+        write!(child.stdin.take().unwrap(), "{input}").unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let refused = run("echo '{\"session_id\":\"x\"}' | wend share-hook");
+    let refused: serde_json::Value = serde_json::from_str(&refused).unwrap();
+    assert_eq!(refused["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert_eq!(run("wend search share"), "");
+}
+
+/// Typing /wend:share with no wend, or one from before `share-hook`, says what
+/// to do instead of handing the request to the model.
+#[cfg(unix)]
+#[test]
+fn a_missing_or_old_wend_is_said_to_the_person() {
+    use std::os::unix::fs::PermissionsExt;
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/hooks/share.sh");
+    let bin = tempfile::tempdir().unwrap();
+    let run = || {
+        let out = Command::new(&script)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let reply: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(reply["decision"], "block");
+        reply["reason"].as_str().unwrap().to_string()
+    };
+    assert!(run().contains("not installed"));
+    let old = bin.path().join("wend");
+    std::fs::write(&old, "#!/bin/sh\nexit 2\n").unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(run().contains("wend update"));
 }

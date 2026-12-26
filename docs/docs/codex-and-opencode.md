@@ -28,17 +28,17 @@ wend search "auth bug" --source codex
 
 Codex rollout logs are read from `~/.codex/sessions`, searched recursively. opencode sessions are read from the `opencode.db` database under `~/.local/share/opencode`. If either is missing, wend simply skips it; opencode not being installed is not an error. `wend doctor` shows what it found. To point wend somewhere else, set `WEND_CODEX_SESSIONS` or `WEND_OPENCODE_DB` (see [Install](#install)).
 
-## The wend-why skill for Codex and opencode
+## The skills for Codex and opencode
 
-The `wend-why` skill is a plain `SKILL.md` file, and Codex and opencode both read that format as a native skill. Clone the repository once and link the skill into each tool's skills folder:
+Two of wend's skills are plain `SKILL.md` files that Codex and opencode read as native skills. The installer offers them, and this adds or updates them at any time:
 
 ```bash
-git clone https://github.com/us/wend
-mkdir -p ~/.agents/skills ~/.config/opencode/skills
-ln -s "$(pwd)/wend/plugin/skills/wend-why" ~/.agents/skills/wend-why
-ln -s "$(pwd)/wend/plugin/skills/wend-why" ~/.config/opencode/skills/wend-why
+wend setup
 ```
 
-The first link is for Codex, the second for opencode. After that, asking either tool "why did we choose this library?" runs `wend why` and `wend search` and answers with session citations, exactly as in Claude Code. See [Why is this line here](#why).
+It writes `wend-why` and `wend-share` to `~/.agents/skills`, a folder both tools read. A skill you linked there yourself is left alone.
+
+- **`wend-why`** answers "why did we choose this library?" with `wend why` and `wend search`, and cites the sessions, exactly as in Claude Code. See [Why is this line here](#why).
+- **`wend-share`** gives you the command that shares the session you are in with your team. You run it in a terminal; the agent cannot. See [Teams and sharing](#teams-and-sharing).
 
 Note that `wend why` itself only traces edits made by Claude Code today. For a Codex or opencode repository the skill still helps through `wend search`, but a specific line may come back with no record.
