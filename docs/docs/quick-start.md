@@ -62,7 +62,7 @@ I will store each processed event id and skip duplicates.
   → Bash({"command":"grep -rn webhook src/"})
 ```
 
-This session was compacted, so the live UI hid its first messages. `wend show a1b2 --recovered` brings them back, and `wend recap a1b2` shows what it was for and what it left open. See [Show and resume](#show-and-resume) and [Recall and recap](#recall-and-recap).
+This session was compacted, so resuming it does not show its first messages. `wend show a1b2 --recovered` marks them and shows where the compaction happened, and `wend recap a1b2` shows what it was for and what it left open. See [Show and resume](#show-and-resume) and [Recall and recap](#recall-and-recap).
 
 ## 5. Resume it
 
