@@ -22,7 +22,7 @@ writes its own index to `~/.local/share/wend/index.db` (`0600`). It leaves your
 transcripts alone: the only command that deletes one is `wend offload`, after
 wend cloud holds a copy. Without a login, keyword search stays on your machine.
 `wend update`, the optional semantic builds and the wend cloud commands use the
-network; [Privacy](https://usxperiments.com/wend/#privacy) lists every case.
+network; [Privacy](https://usxperiments.com/wend/privacy/) lists every case.
 
 Documentation: [usxperiments.com/wend](https://usxperiments.com/wend/)
 
