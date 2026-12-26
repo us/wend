@@ -893,7 +893,11 @@ fn chunk_vectors_honour_the_session_filters() {
         .into_iter()
         .map(|(id, _)| (id, vec![1.0]))
         .collect();
+    // Chunked, but an interrupted embedding never got to it.
+    assert_eq!(store.sessions_needing_vectors_count("m").unwrap(), 1);
     store.store_chunk_vectors_batch("m", &ids).unwrap();
+    assert_eq!(store.sessions_needing_vectors_count("m").unwrap(), 0);
+    assert_eq!(store.sessions_needing_vectors_count("other").unwrap(), 1);
 
     let count = |f: SearchFilters| store.all_chunk_vectors("m", "prose", &f).unwrap().len();
     // The fixture session ran in /Users/dev/proj and ended 2026-06-10T11:00:05Z.

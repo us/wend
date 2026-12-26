@@ -956,6 +956,18 @@ impl Store {
         )?)
     }
 
+    /// How many sessions hold a chunk that still needs an embedding under `model`.
+    pub fn sessions_needing_vectors_count(&self, model: &str) -> Result<usize> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(DISTINCT c.session_fk) FROM chunks c
+             LEFT JOIN chunk_vectors v ON v.chunk_fk = c.id
+             WHERE v.chunk_fk IS NULL OR v.model IS NOT ?1",
+            params![model],
+            |r| r.get(0),
+        )?;
+        Ok(usize::try_from(n).unwrap_or(0))
+    }
+
     /// One page of chunks still needing an embedding: ids above `after_id`,
     /// at most `limit` rows, oldest chunk first. Stable across resumes: a
     /// kill + rerun continues where it stopped instead of reloading everything.

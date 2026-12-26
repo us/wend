@@ -312,10 +312,10 @@ pub fn build_chunks(store: &mut Store) -> Result<usize> {
     Ok(created)
 }
 
-/// Sessions with something to embed that [`build_chunks`] has not seen since
-/// they were last indexed.
+/// Sessions a search by meaning does not see in full: not chunked since they
+/// were last indexed, or with chunks the current model has no vector for.
 pub fn sessions_to_embed(store: &Store) -> Result<usize> {
-    let mut n = 0;
+    let mut n = store.sessions_needing_vectors_count(&current_model_id()?)?;
     for pk in store.sessions_without_chunks("prose")? {
         n += usize::from(!chunk_texts(&store.semantic_messages(pk)?).is_empty());
     }
