@@ -44,6 +44,7 @@ fn run(args: Cli) -> Result<()> {
         Command::Index {
             incremental,
             include_subagents,
+            include_compressed,
             embed,
         } => {
             let db = config::index_db_path()?;
@@ -59,16 +60,37 @@ fn run(args: Cli) -> Result<()> {
             };
             let mut stats = index::index_all_sources(&mut store, &sources, incremental)
                 .with_context(|| format!("indexing {}", projects.display()))?;
+            let mut compressed = index::discover_compressed(&projects)?;
             if include_subagents {
                 let (paths, gz) = index::discover_subagents(&projects)?;
-                let sub = index::index_files(&mut store, paths, incremental)?;
-                stats.files_seen += sub.files_seen;
-                stats.indexed += sub.indexed;
-                stats.skipped_unchanged += sub.skipped_unchanged;
-                stats.parse_skipped_lines += sub.parse_skipped_lines;
-                if gz > 0 {
-                    println!("{gz} compressed subagent transcript(s) (.jsonl.gz) skipped");
+                stats += index::index_files(&mut store, paths, incremental)?;
+                compressed.extend(gz);
+            }
+            if include_compressed {
+                stats += index::index_files(&mut store, compressed, incremental)?;
+            } else {
+                let mut left = 0;
+                for path in &compressed {
+                    // It may be in the index from before it was compressed.
+                    let known = |p: &std::path::Path| store.file_stat(&p.to_string_lossy());
+                    if known(path)?.is_none() && known(&path.with_extension(""))?.is_none() {
+                        left += 1;
+                    }
                 }
+                if left > 0 {
+                    let subagents = if include_subagents {
+                        " --include-subagents"
+                    } else {
+                        ""
+                    };
+                    println!("{left} compressed transcript(s) (.jsonl.gz) not indexed; to add them: wend index --incremental --include-compressed{subagents}");
+                }
+            }
+            if stats.unreadable > 0 {
+                println!(
+                    "{} file(s) could not be read to the end and were left as they were",
+                    stats.unreadable
+                );
             }
             println!(
                 "indexed {} session(s): {} unchanged, {} files seen, {} bad lines skipped",
@@ -533,6 +555,17 @@ fn run(args: Cli) -> Result<()> {
             }
             let store = open_store()?;
             let sess = resolve_or_report(&store, &id)?;
+            // The agent only finds the plain file.
+            let path = store.session_file_path(sess.pk)?;
+            if let Some(gz) = path.filter(|p| p.ends_with(".jsonl.gz")) {
+                eprintln!(
+                    "{}",
+                    render::safe(&format!(
+                        "this transcript is compressed; unpack it first: gunzip -k {}",
+                        render::shell_quote(&gz)
+                    ))
+                );
+            }
             print_resume(&sess);
             Ok(())
         }

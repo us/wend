@@ -51,11 +51,12 @@ Build or update the local index from Claude Code, Codex, and opencode history
 Usage: wend index [OPTIONS]
 
 Options:
-      --incremental        Re-index only files whose mtime/size changed
-  -v, --verbose...         Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
-      --include-subagents  Also index subagent transcripts (larger; topology-only by default)
-      --embed              Generate embeddings for semantic search (opt-in, slower)
-  -h, --help               Print help
+      --incremental         Re-index only files whose mtime/size changed
+  -v, --verbose...          Increase log verbosity (-v, -vv). Logs go to stderr; stdout stays clean
+      --include-subagents   Also index subagent transcripts (larger; topology-only by default)
+      --include-compressed  Also index transcripts you compressed (.jsonl.gz). The index grows by about three times their compressed size
+      --embed               Generate embeddings for semantic search (opt-in, slower)
+  -h, --help                Print help
 ```
 
 ### wend search

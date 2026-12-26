@@ -284,14 +284,30 @@ impl Store {
         // Preserve a user-set alias (custom_title) across a full re-index — it
         // lives only in the DB, not in the .jsonl, so a plain DELETE+reinsert
         // would otherwise wipe it (data-loss footgun).
+        // A transcript and its compressed form (Codex writes `.zst`, people
+        // gzip Claude Code's) are one session, so the name carries over.
+        let sibling = [".zst", ".gz"]
+            .iter()
+            .find_map(|ext| s.file_path.strip_suffix(ext))
+            .map(String::from)
+            .unwrap_or_else(|| {
+                let ext = if s.source_kind == "codex" {
+                    "zst"
+                } else {
+                    "gz"
+                };
+                format!("{}.{ext}", s.file_path)
+            });
         let existing_custom: Option<String> = tx
             .query_row(
-                "SELECT custom_title FROM sessions WHERE file_path=?1",
-                params![s.file_path],
-                |r| r.get::<_, Option<String>>(0), // column is nullable
+                "SELECT custom_title FROM sessions
+                 WHERE custom_title IS NOT NULL
+                   AND (file_path=?1 OR (file_path=?2 AND session_id=?3))
+                 ORDER BY file_path=?1 DESC LIMIT 1",
+                params![s.file_path, sibling, s.session_id],
+                |r| r.get(0),
             )
-            .optional()? // None when no prior row
-            .flatten(); // collapse no-row / NULL-value into None
+            .optional()?;
         let custom_title = s.custom_title.clone().or(existing_custom);
         let title = custom_title.clone().unwrap_or_else(|| s.title.clone());
 
@@ -299,11 +315,6 @@ impl Store {
             "DELETE FROM sessions WHERE file_path=?1",
             params![s.file_path],
         )?;
-        // A Codex rollout and its compressed `.zst` form are one transcript.
-        let sibling = match s.file_path.strip_suffix(".zst") {
-            Some(plain) => plain.to_string(),
-            None => format!("{}.zst", s.file_path),
-        };
         if tx.execute(
             "DELETE FROM sessions WHERE file_path=?1 AND session_id=?2",
             params![sibling, s.session_id],
@@ -313,6 +324,8 @@ impl Store {
                 "DELETE FROM relations WHERE source_path=?1",
                 params![sibling],
             )?;
+            // Or that file would count as unchanged when it comes back.
+            tx.execute("DELETE FROM session_files WHERE path=?1", params![sibling])?;
         }
         tx.execute(
             "DELETE FROM relations WHERE source_path=?1",

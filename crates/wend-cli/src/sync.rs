@@ -136,13 +136,14 @@ fn file_candidates(paths: Vec<PathBuf>, kind: Kind, out: &mut Vec<Candidate>) {
 }
 
 /// Claude Code, subagent and Codex transcripts on disk, and how many
-/// compressed subagent files were skipped.
+/// compressed Claude Code files (subagents included) were skipped.
 fn gather_files(projects: &Path, codex: &Path) -> Result<(Vec<Candidate>, usize)> {
     let mut out = Vec::new();
     file_candidates(index::discover_top_level(projects)?, Kind::Claude, &mut out);
     let (subagents, gz) = index::discover_subagents(projects)?;
     file_candidates(subagents, Kind::Subagents, &mut out);
     file_candidates(index::discover_codex(codex)?, Kind::Codex, &mut out);
+    let gz = gz.len() + index::discover_compressed(projects)?.len();
     Ok((out, gz))
 }
 
@@ -1074,7 +1075,7 @@ impl Summary {
         }
         if self.gz_skipped > 0 {
             out.push(format!(
-                "{} compressed subagent transcripts (.jsonl.gz) skipped",
+                "{} compressed transcripts (.jsonl.gz) skipped",
                 self.gz_skipped
             ));
         }

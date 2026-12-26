@@ -124,6 +124,10 @@ pub enum Command {
         /// Also index subagent transcripts (larger; topology-only by default).
         #[arg(long)]
         include_subagents: bool,
+        /// Also index transcripts you compressed (.jsonl.gz). The index grows
+        /// by about three times their compressed size.
+        #[arg(long)]
+        include_compressed: bool,
         /// Generate embeddings for semantic search (opt-in, slower).
         #[arg(long)]
         embed: bool,

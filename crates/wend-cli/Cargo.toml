@@ -33,6 +33,7 @@ serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+flate2 = "1"
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
