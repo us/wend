@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0](https://github.com/us/wend/compare/v0.5.0...v0.6.0) (2026-12-26)
+
+
+### Features
+
+* share one session with your team, and add wend to your agents ([751e52c](https://github.com/us/wend/commit/751e52c5f0cbd272f594fbdb7e1efee12fc9ceb7))
+
+
+### Bug Fixes
+
+* run the plugin's hooks on a Windows checkout ([0bd47fa](https://github.com/us/wend/commit/0bd47fa766ef06781bad8bc77feffd8a0d05acaa))
+
 ## [0.5.0](https://github.com/us/wend/compare/v0.4.0...v0.5.0) (2026-12-26)
 
 
