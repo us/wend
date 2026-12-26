@@ -116,7 +116,7 @@
     body { font-weight: var(--weight-body); }
     .sidebar { background: var(--chrome); }
     .navbar { backdrop-filter: blur(var(--blur-regular)) saturate(var(--glass-saturate)); -webkit-backdrop-filter: blur(var(--blur-regular)) saturate(var(--glass-saturate)); }
-    .navbar .logo { color: var(--glass-foreground); font-weight: var(--weight-strong); }
+    .navbar .logo { gap: 8px; color: var(--glass-foreground); font-weight: var(--weight-strong); }
     .navbar-links a { color: var(--glass-muted-foreground); }
     .navbar-links a:hover { color: var(--glass-foreground); }
     .search-trigger, .theme-toggle { border-color: var(--input); border-radius: var(--radius-pill); color: var(--glass-muted-foreground); min-height: 32px; }
@@ -150,14 +150,17 @@
     @media (max-width: 768px) { #article h1 { font-size: var(--size-title-2); } #article h2 { font-size: var(--size-title-3); } }
 
     /* All-caps labels: caption size, house tracking, sans. */
-    .sidebar-section-title, #article .eyebrow, #article h4, #article th, #article pre[data-lang]::before, .code-copy-btn {
+    .sidebar-section-title, #article .eyebrow, #article h4, #article th, .code-copy-btn {
       font-family: var(--brand-font-sans); font-size: var(--size-caption); font-weight: var(--weight-medium); letter-spacing: var(--tracking-caps);
     }
 
     /* Code is a well (muted), not a dark island. */
     #article pre { border-radius: var(--radius); box-shadow: none; }
-    #article pre[data-lang]::before { color: var(--muted-foreground); border-radius: 0 var(--radius) 0 var(--radius); }
-    .code-copy-btn { background: var(--fill-2); border: 1px solid var(--border); color: var(--muted-foreground); border-radius: var(--radius-pill); }
+    #article pre[data-lang]::before { display: none; }
+    /* A command wraps, clear of its copy button; output keeps its columns. */
+    #article pre:not([data-lang="text"]) { padding-right: 92px; }
+    #article pre:not([data-lang="text"]) code { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .code-copy-btn { opacity: 1; text-transform: none; letter-spacing: 0; min-height: 28px; padding: 4px 12px; background: var(--fill-2); border: 1px solid var(--border); color: var(--muted-foreground); border-radius: var(--radius-pill); }
     .code-copy-btn:hover { background: var(--accent); color: var(--foreground); }
     .code-copy-btn.copied { background: var(--accent); border-color: var(--border); color: var(--foreground); }
     #article code { border-radius: 6px; }
@@ -176,7 +179,10 @@
         <span></span>
         <span></span>
       </button>
-      <a href="#" class="logo">wend</a>
+      <a href="#" class="logo">
+        <svg aria-hidden="true" viewBox="4 6 24 20" height="14"><path d="M6 10l4.5 12L16 12l5.5 10L26 10" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        wend
+      </a>
     </div>
     <nav class="navbar-links"></nav>
     <div class="navbar-right">

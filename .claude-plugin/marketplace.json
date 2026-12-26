@@ -6,7 +6,7 @@
     {
       "name": "wend",
       "source": "./plugin",
-      "description": "Find, recover, and resume your past Claude Code sessions — keyword search, pre-compaction recovery, and worktree topology."
+      "description": "Find, recover, and resume your past Claude Code sessions: keyword search, pre-compaction recovery, and worktree topology."
     }
   ]
 }

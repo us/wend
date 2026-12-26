@@ -8,21 +8,34 @@ Start with `wend doctor` and `wend --version`. Most problems show up there.
 wend doctor
 ```
 
-It reports the version, the directory wend reads for Claude Code sessions, the one for Codex, whether it found an opencode database, where the index file lives, and what this build can do. Once an index exists it also reports totals. The last three lines look like this:
+It prints the version, the folders wend reads for Claude Code and Codex, whether it found an opencode database, where the index file lives, and what is in it. With sessions, it ends like this:
 
 ```text
-sessions:     4 (claude: 4)
+sessions:     4 (claude 4)
 messages:     17
-semantic:     not in this build (rebuild with --features semantic or --features azure) (0 chunk(s) embedded)
+semantic:     off, this build searches by keyword
+wend cloud:   not logged in (optional)
+
+Ready: wend search "words you remember"
 ```
 
-Before the first `wend index` it says the index is not built. If a directory is wrong, or an agent's sessions are not found, set `WEND_PROJECTS`, `WEND_CODEX_SESSIONS` or `WEND_OPENCODE_DB` (see [Install](#install)). If the totals are lower than you expect, run `wend index` again.
+Without any, it ends with the places it looked in.
+
+## Installing
+
+**`wend: command not found` right after installing.** Open a new terminal, or run the `export PATH=...` line the installer printed.
+
+**An old version still answers.** Another `wend` comes first on your PATH. `type -a wend` lists them all; delete the ones you do not want.
+
+**`does not match its checksum`.** The download was damaged or changed on the way, and nothing was installed. Run the installer again.
 
 ## Searching
 
-**The index is not built.** Run `wend index`. For a quick answer without it, use `wend search "query" --live`.
+**`No sessions on this machine yet`.** wend lists the folders it looked in. If your sessions are somewhere else, set `WEND_PROJECTS`, `WEND_CODEX_SESSIONS` or `WEND_OPENCODE_DB` (see [Install](#install)).
 
-**A session you know exists is missing.** Check `wend doctor` for the directories, run `wend index`, try fewer words (titles need every term, message text only some), or use `--live` to rule out a stale index. More in the [FAQ](#faq).
+**A session you know exists is missing.** Check the folders in `wend doctor`, and try fewer words: titles need every word, message text only some. Claude Code deletes transcripts after 30 days unless you change its `cleanupPeriodDays` setting; wend cannot find a file that is gone and was never read. More in the [FAQ](#faq).
+
+**`warning: newest sessions may be missing`.** wend could not update its index, for example because another wend was writing to it for long, and answered from what it already had. Run the command again.
 
 **You compressed old transcripts.** `wend index` leaves `.jsonl.gz` files out and prints how many there are. `wend index --incremental --include-compressed` adds them; expect the index to grow by about three times their compressed size. The files are only read. To resume such a session, unpack it first with `gunzip -k`.
 
@@ -45,7 +58,7 @@ wend update
 
 ## wend cloud
 
-**`not logged in to wend cloud`.** Run `wend login --enroll YOUR_TOKEN --server ADDRESS` with the values from your invitation. See [wend cloud: getting started](#cloud-getting-started).
+**`not logged in to wend cloud`.** Open your invite link, or **Settings** in the web app, for the login command. See [wend cloud: getting started](#cloud-getting-started).
 
 **`not authorized (token revoked or invalid)`.** This device's token was revoked, for example from another device or because you logged out. Log in again with a new enrollment token.
 

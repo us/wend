@@ -4,25 +4,18 @@ wend cloud is an optional service that keeps a scrubbed copy of your sessions, l
 
 Nothing here is needed to use wend. If you never log in, every local feature works exactly as described elsewhere in these docs, and the only network calls are the ones listed on the [Privacy](#privacy) page.
 
-## What you need from the invitation
+## Get an account
 
-The person running the beta sends you two things:
-
-- a one-time **enrollment token**, and
-- the **server address** for the cloud.
-
-You also need a wend build that has the cloud commands. Check with `wend login --help`; if the command is missing, run `wend update`.
+[Ask for access](https://wend.usxperiments.com/access). You get an invite link; open it and it shows the two commands for your machine: the installer, and the login with your one-time token filled in.
 
 ## Log in
 
 ```bash
-wend login --enroll YOUR_TOKEN --server https://the-address-you-were-given.example
+wend login --enroll YOUR_TOKEN
 ```
 
-Replace both values with the ones from your invitation.
-
 - `--enroll` takes the token. Leave the value off and wend reads `WEND_ENROLL_TOKEN`, or asks for it on the terminal, which keeps the token out of your shell history.
-- `--server` must be an https address. Plain http is accepted only for localhost.
+- `--server` names another wend cloud server. It must be an https address; plain http is accepted only for localhost.
 - `--device-name` sets the name this machine has in your device list. It defaults to the machine's hostname.
 
 At a terminal wend first asks you to confirm the account (see below). On success it stores a per-device token in a credentials file in your config directory, readable only by you, and tells you what to do next:
@@ -81,7 +74,7 @@ This asks the server for a single-use sign-in link and opens it in your browser,
 
 ## Add another machine
 
-On a machine that is already logged in:
+In the web app, **Settings** has **Add a machine**. In a terminal, on a machine that is already logged in:
 
 ```bash
 wend devices add
@@ -91,11 +84,11 @@ It prints a token that works once, for 10 minutes, together with the command for
 
 ```text
 On the new machine run
-  wend login --server https://wend.example.com --enroll
+  wend login --enroll
 and paste this token when it asks (it works once, for 10 minutes):
 ```
 
-The token follows on the next line. Run the printed command on the new machine and paste the token when it asks. No invitation is needed again.
+The token follows on the next line. When you use another server than wend.usxperiments.com, the command names it with `--server`. Run the printed command on the new machine and paste the token when it asks. No invitation is needed again.
 
 ## List and revoke machines
 

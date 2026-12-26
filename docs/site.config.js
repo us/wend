@@ -40,6 +40,7 @@ export default {
   navLinks: [
     { label: "Docs", href: "#introduction" },
     { label: "Commands", href: "#commands" },
+    { label: "wend cloud", href: "https://wend.usxperiments.com", external: true },
     { label: "GitHub", href: "https://github.com/us/wend", external: true },
   ],
   sidebar: [

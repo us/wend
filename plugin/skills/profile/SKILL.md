@@ -103,4 +103,5 @@ before keeping it. Same output: a tight CLAUDE.md block.
   tone, mood, the way they address you, or filler phrases.
 - Everything is local. The only thing this skill writes is the CLAUDE.md block
   the user approves.
-- If `wend` isn't found, tell the user to install it and run `wend index` once.
+- If `wend` isn't found, give the user the install command:
+  `curl -fsSL https://wend.usxperiments.com/install.sh | sh`.

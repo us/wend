@@ -1,76 +1,68 @@
 # Install
 
-wend is a single binary for macOS, Linux and Windows. Pick the route that suits you; all three give you the same `wend` command.
-
-## One-line installer
-
 macOS and Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/us/wend/main/install.sh | sh
+curl -fsSL https://wend.usxperiments.com/install.sh | sh
 ```
 
-The script downloads the latest release for your platform and puts `wend` in `/usr/local/bin`. Two environment variables change that:
+Windows, in PowerShell:
+
+```powershell
+irm https://wend.usxperiments.com/install.ps1 | iex
+```
+
+Then run it:
+
+```bash
+wend
+```
+
+That is the whole setup. `wend` lists your newest Claude Code, Codex and opencode sessions, and every command reads new sessions by itself. The first run reads your whole history and shows its progress; after that only changed files are read.
+
+## What the installer does
+
+It downloads the newest release for your platform, compares it with the published checksum and puts one file, `wend`, on your machine. It never asks for sudo or administrator rights.
+
+- **macOS and Linux:** over the `wend` you already have when that folder is yours, else into `/usr/local/bin` when you can write there, else into `~/.local/bin`. If that last folder is not on your PATH yet, the installer adds one line to your shell profile and says so.
+- **Windows:** into `%LOCALAPPDATA%\Programs\wend`, which it adds to your user PATH.
+
+Two environment variables change that:
 
 | Variable | Effect |
 |---|---|
-| `WEND_VERSION` | Install a specific release, for example `v0.2.0`, instead of the latest. |
-| `WEND_INSTALL_DIR` | Install into another directory, for example `$HOME/.local/bin`. Make sure it is on your PATH. |
+| `WEND_VERSION` | Installs that release, for example `0.4.0`, instead of the newest. |
+| `WEND_INSTALL_DIR` | Installs into that folder. You put it on your PATH yourself. |
 
-Installing through `curl` also avoids the macOS Gatekeeper quarantine flag that a browser download would carry.
+They go in front of `sh`, not in front of `curl`:
 
-## Prebuilt archive
+```bash
+curl -fsSL https://wend.usxperiments.com/install.sh | WEND_INSTALL_DIR="$HOME/bin" sh
+```
 
-Download the archive for your platform from the [GitHub releases page](https://github.com/us/wend/releases), unpack it and put `wend` somewhere on your PATH. Archives exist for macOS (Apple silicon and Intel), Linux (x86-64, glibc and static musl) and Windows (x86-64).
+## Download it yourself
 
-Prebuilt binaries are the lean, keyword-only build. For meaning-based search, build from source with the `semantic` feature (below).
+Take the archive for your platform from the [GitHub releases page](https://github.com/us/wend/releases), unpack it and put `wend` on your PATH. There are archives for macOS (Apple silicon and Intel), Linux (x86-64 and arm64) and Windows (x86-64). The Linux archives with `musl` in their name run on every distribution.
 
-## From source
+## Build from source
 
 You need a recent stable Rust toolchain.
 
 ```bash
-git clone https://github.com/us/wend
-cd wend
-cargo install --path crates/wend-cli
+cargo install --git https://github.com/us/wend wend-cli
 ```
 
-For semantic search, add the feature:
+Prebuilt binaries search by keyword. For meaning-based search and `wend recall`, build with the `semantic` feature; [Search](#search) explains it.
 
 ```bash
-cargo install --path crates/wend-cli --features semantic
+cargo install --git https://github.com/us/wend wend-cli --features semantic
 ```
-
-## Check it works
-
-```bash
-wend --version
-wend doctor
-```
-
-`wend doctor` reports where wend looks for sessions, where its index lives, and what this build can do. Before the first index it says the index is not built.
-
-## Build the index
-
-```bash
-wend index
-```
-
-The first run reads every session wend can find. Later runs are quick, because only changed files are re-read, and `wend index --incremental` states that explicitly. After indexing, `wend doctor` shows the totals. These are its last three lines:
-
-```text
-sessions:     4 (claude: 4)
-messages:     17
-semantic:     not in this build (rebuild with --features semantic or --features azure) (0 chunk(s) embedded)
-```
-
-The [Quick start](#quick-start) walks through the first search, read and resume. You can skip the index entirely for a one-off search with `wend search "query" --live`, which greps the raw transcripts. See [Search](#search).
 
 ## Where wend looks
 
-By default wend reads Claude Code sessions from `~/.claude/projects`, Codex sessions from `~/.codex/sessions` and opencode sessions from its `opencode.db` database under `~/.local/share/opencode`. Its own index lives in your user data directory, in a file named `index.db`.
+By default wend reads Claude Code sessions from `~/.claude/projects`, Codex sessions from `~/.codex/sessions` and opencode sessions from its `opencode.db` database under `~/.local/share/opencode`. Its own index lives in your user data directory, in a file named `index.db`. `wend doctor` prints all four.
 
-If your sessions live elsewhere, override the locations with environment variables:
+If your sessions live elsewhere, set these:
 
 | Variable | Overrides |
 |---|---|
@@ -79,13 +71,14 @@ If your sessions live elsewhere, override the locations with environment variabl
 | `WEND_OPENCODE_DB` | The opencode database file. |
 | `WEND_DB` | Where wend keeps its index. |
 
-These are also the safe way to try wend on a copy of some sessions before pointing it at the real ones.
-
 ## Update
 
 ```bash
-wend update --check
 wend update
 ```
 
-`--check` only reports the newest release. Without it, wend downloads that release and installs it over the running binary.
+It replaces the binary with the newest release. `wend update --check` only reports what that is.
+
+## Remove
+
+Delete the `wend` binary and the index file; `wend doctor` prints where the index is. If you use the plugin, `claude plugin uninstall wend@wend`. Your sessions are not touched.
