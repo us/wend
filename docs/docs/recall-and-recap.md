@@ -31,9 +31,9 @@ A session that was never compacted has no such summary, and wend will not make o
 
 ```text
 opened with:
-  why does the invoice export time out for large accounts
+  the invoice export runs out of memory
 
-no compaction summary yet, so nothing more can be said honestly
+this session was never compacted, so there is no summary of it; read it with: wend show c3d4e5f6
 ```
 
 | Flag | What it does |

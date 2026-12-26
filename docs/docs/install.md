@@ -18,13 +18,13 @@ Then run it:
 wend
 ```
 
-That is the whole setup. `wend` lists your newest Claude Code, Codex and opencode sessions, and every command reads new sessions by itself. The first run reads your whole history and shows its progress; after that only changed files are read.
+That is the whole setup. `wend` lists your newest Claude Code, Codex and opencode sessions, and every command that reads your local sessions picks up new ones first. The first run reads your whole history and shows its progress; after that only changed files are read.
 
 ## What the installer does
 
 It downloads the newest release for your platform, compares it with the published checksum and puts one file, `wend`, on your machine. It never asks for sudo or administrator rights.
 
-- **macOS and Linux:** over the `wend` you already have when that folder is yours, else into `/usr/local/bin` when you can write there, else into `~/.local/bin`. If that last folder is not on your PATH yet, the installer adds one line to your shell profile and says so.
+- **macOS and Linux:** over the `wend` you already have when that folder is yours, else into `/usr/local/bin` when it is on your PATH and you can write there, else into `~/.local/bin`. If that last folder is not on your PATH yet, the installer adds one line to your shell profile and says so.
 - **Windows:** into `%LOCALAPPDATA%\Programs\wend`, which it adds to your user PATH.
 
 Two environment variables change that:
