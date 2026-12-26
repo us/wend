@@ -72,6 +72,24 @@ const GROUPS: [(&str, &[&str]); 4] = [
     ("Setup", &["index", "doctor", "update"]),
 ];
 
+/// `wend search webhook --team acme` would search for "webhook acme" in every
+/// team: the name needs `=`. Words that all follow `--team` are the query.
+pub fn check_bare_team(
+    team: Option<&str>,
+    words: &[String],
+    mut args: impl Iterator<Item = String>,
+) -> anyhow::Result<()> {
+    if team != Some("") || !args.any(|a| a == "--team") {
+        return Ok(());
+    }
+    match args.next() {
+        Some(next) if words.contains(&next) && words.first() != Some(&next) => anyhow::bail!(
+            "a team is named with =, as in --team={next}; to search for {next:?} too, put --team last"
+        ),
+        _ => Ok(()),
+    }
+}
+
 /// The parser, with its commands listed in groups.
 pub fn command() -> clap::Command {
     let mut cmd = Cli::command();

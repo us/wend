@@ -312,6 +312,16 @@ pub fn build_chunks(store: &mut Store) -> Result<usize> {
     Ok(created)
 }
 
+/// Sessions with something to embed that [`build_chunks`] has not seen since
+/// they were last indexed.
+pub fn sessions_to_embed(store: &Store) -> Result<usize> {
+    let mut n = 0;
+    for pk in store.sessions_without_chunks("prose")? {
+        n += usize::from(!chunk_texts(&store.semantic_messages(pk)?).is_empty());
+    }
+    Ok(n)
+}
+
 /// Embed every chunk lacking a vector for the current model. Resume-safe.
 /// Pages through the backlog so memory stays flat no matter how many chunks
 /// are pending; each page is embedded in small batches and written before the

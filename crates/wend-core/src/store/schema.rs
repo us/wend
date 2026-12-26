@@ -95,22 +95,12 @@ UPDATE session_files SET source_kind='claude' WHERE source_kind='top_level';
 /// means the embedding pipeline (model guard, batch writer, resume logic) works
 /// on cases unmodified, because it only ever reads `chunks.text`.
 ///
-/// Wrapped in an explicit transaction: `execute_batch` hands the whole string to
-/// SQLite where each DDL statement autocommits, and `ALTER TABLE ADD COLUMN` has
-/// no `IF NOT EXISTS`. Without this, an interruption after the first `ALTER`
-/// would leave the file at v4 with one column added, and every retry would die
-/// on "duplicate column name".
-/// The version bump is *inside* the transaction. Committing the DDL first and
-/// stamping the version afterwards leaves the same hole one level up: a crash
-/// between the two gives a file that has the columns but still says v4, and
-/// every later open re-runs the `ALTER`s and dies on "duplicate column name".
+/// `ALTER TABLE ADD COLUMN` has no `IF NOT EXISTS`, so this must commit
+/// together with the version that says it ran: see [`migrate`].
 const SCHEMA_V5: &str = r#"
-BEGIN;
 ALTER TABLE chunks ADD COLUMN kind TEXT NOT NULL DEFAULT 'prose';
 ALTER TABLE chunks ADD COLUMN payload TEXT;
 ALTER TABLE chunks ADD COLUMN src_message_fk INTEGER;
-PRAGMA user_version = 5;
-COMMIT;
 "#;
 
 const SCHEMA_V1: &str = r#"
@@ -228,67 +218,60 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             )),
         ));
     }
-    if version < 1 {
-        conn.execute_batch(SCHEMA_V1)?;
-    }
-    if version < 2 {
-        conn.execute_batch(SCHEMA_V2)?;
-    }
-    if version < 3 {
-        conn.execute_batch(SCHEMA_V3)?;
-    }
-    if version < 4 {
-        conn.execute_batch(SCHEMA_V4)?;
-    }
-    if version < 5 {
-        conn.execute_batch(SCHEMA_V5)?;
-    }
-    if version < 6 {
-        conn.execute_batch(SCHEMA_V6)?;
-    }
-    if version < MIGRATED_VERSION {
-        conn.pragma_update(None, "user_version", MIGRATED_VERSION)?;
-    }
     // An index with the v7 objects takes no write lock on open.
-    if version < SPANS_VERSION {
-        create_v7(conn)?;
+    if version >= SPANS_VERSION {
+        return Ok(());
     }
-    // A new index has no spans to fill. It is stamped v7, not v8, so the
-    // previous release still opens it: only the CLI's `backfill_meta` moves
-    // an index to v8, and the server never runs it.
-    if version == 0 {
-        conn.pragma_update(None, "user_version", SPANS_VERSION)?;
-    }
-    Ok(())
-}
-
-/// Create the v7 objects (no data) inside `BEGIN IMMEDIATE`, re-reading the
-/// version there, so two openers never both run the `ALTER`.
-fn create_v7(conn: &Connection) -> rusqlite::Result<()> {
+    // One transaction for the steps and their stamp: an interruption leaves
+    // the index as it was, and of two openers the second finds it done.
     conn.execute_batch("BEGIN IMMEDIATE")?;
-    let created = (|| {
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version >= SPANS_VERSION {
-            return Ok(());
-        }
-        conn.execute_batch(SCHEMA_V7)?;
-        let has_meta: bool = conn.query_row(
-            "SELECT count(*) > 0 FROM pragma_table_info('messages') WHERE name='is_meta'",
-            [],
-            |r| r.get(0),
-        )?;
-        if !has_meta {
-            conn.execute_batch("ALTER TABLE messages ADD COLUMN is_meta INTEGER")?;
-        }
-        Ok(())
-    })();
-    match created {
+    match apply_pending(conn) {
         Ok(()) => conn.execute_batch("COMMIT"),
         Err(e) => {
             let _ = conn.execute_batch("ROLLBACK");
             Err(e)
         }
     }
+}
+
+/// The steps of [`migrate`], under its write lock.
+fn apply_pending(conn: &Connection) -> rusqlite::Result<()> {
+    // Read again: another opener may have migrated while this one waited.
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version >= SPANS_VERSION {
+        return Ok(());
+    }
+    for (step, sql) in [
+        (1, SCHEMA_V1),
+        (2, SCHEMA_V2),
+        (3, SCHEMA_V3),
+        (4, SCHEMA_V4),
+        (5, SCHEMA_V5),
+        (6, SCHEMA_V6),
+        // Every open until the spans are filled; it only creates what is missing.
+        (7, SCHEMA_V7),
+    ] {
+        if version < step {
+            conn.execute_batch(sql)?;
+        }
+    }
+    let has_meta: bool = conn.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('messages') WHERE name='is_meta'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_meta {
+        conn.execute_batch("ALTER TABLE messages ADD COLUMN is_meta INTEGER")?;
+    }
+    // A new index has no spans to fill. It is stamped v7, not v8, so the
+    // previous release still opens it: only the CLI's `backfill_meta` moves
+    // an index to v8, and the server never runs it.
+    let stamp = if version == 0 {
+        SPANS_VERSION
+    } else {
+        MIGRATED_VERSION
+    };
+    conn.pragma_update(None, "user_version", stamp)
 }
 
 #[cfg(test)]

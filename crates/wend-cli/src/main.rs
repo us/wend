@@ -120,6 +120,7 @@ fn run(args: Cli) -> Result<()> {
             local,
             team,
         } => {
+            cli::check_bare_team(team.as_deref(), &query, std::env::args().skip(1))?;
             let query = query.join(" ");
             let role = role.map(|r| r.as_db_str());
             let source = source.map(|s| s.as_db_str());
@@ -208,6 +209,8 @@ fn run(args: Cli) -> Result<()> {
                     role: None,
                     ..filters.clone()
                 };
+                #[cfg(any(feature = "semantic", feature = "azure"))]
+                note_not_embedded(&store)?;
                 run_semantic(&store, &query, limit, &filters)?
             } else {
                 search::search(&store, &query, limit, &filters, now)?
@@ -779,6 +782,7 @@ fn run_recall(situation: &str, json: bool, limit: usize) -> Result<()> {
     use wend_core::embed::cases::{recall, Recall};
 
     let store = fresh::open()?;
+    note_not_embedded(&store)?;
     match recall(&store, situation, limit)? {
         Recall::NoPrecedent { best, floor } => {
             if json {
@@ -853,6 +857,19 @@ fn run_recall(_situation: &str, _json: bool, _limit: usize) -> Result<()> {
 fn tail(s: &str, n: usize) -> String {
     let count = s.chars().count();
     s.chars().skip(count.saturating_sub(n)).collect()
+}
+
+/// The index follows your sessions by itself, embeddings do not: say how many
+/// sessions a search by meaning cannot see yet.
+#[cfg(any(feature = "semantic", feature = "azure"))]
+fn note_not_embedded(store: &Store) -> Result<()> {
+    let n = wend_core::embed::sessions_to_embed(store)?;
+    if n > 0 {
+        eprintln!(
+            "note: {n} new or changed session(s) not searched by meaning yet; run: wend index --embed"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(any(feature = "semantic", feature = "azure"))]
@@ -1127,7 +1144,10 @@ fn resolve_or_report(store: &Store, id: &str) -> Result<SessionRef> {
 }
 
 fn short(session_id: &str) -> &str {
-    &session_id[..session_id.len().min(8)]
+    match session_id.char_indices().nth(8) {
+        Some((end, _)) => &session_id[..end],
+        None => session_id,
+    }
 }
 
 /// Empty for Claude Code (the historical default); ` · <source>` otherwise, so
