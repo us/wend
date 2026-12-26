@@ -983,3 +983,6 @@ canvas { display: block; }
   .sec-body { padding: 32px 20px !important; }
   .chapter { padding: 40px 20px !important; }
 }
+
+/* The navbar is fixed, so a linked heading would otherwise land under it. */
+#article [id] { scroll-margin-top: calc(var(--nav-h) + 16px); }

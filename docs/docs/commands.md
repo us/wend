@@ -1,7 +1,5 @@
 # Commands
 
-These docs follow the next release (0.3.0). Until it ships, the cloud, team, why and filter commands need a build from main.
-
 Every wend subcommand, with the help text exactly as `wend COMMAND --help` prints it. This page is generated from the CLI, so it matches the build it was written against. Run `wend --help` to see what your installed version has, and `wend update` to get the newest release.
 
 One global flag applies everywhere: `-v` (repeat as `-vv`) raises log verbosity. Logs go to stderr, so standard output stays clean for scripts.

@@ -1,10 +1,26 @@
 import { searchEngine } from "./search.js";
 import config from "../site.config.js";
+import { parseMarkdown } from "./markdown.js";
+import { footerHtml, navHtml, sidebarHtml, themeCss } from "./templates.js";
 
 const features = Object.assign(
   { scrollReveal: true, codeCopyButtons: true, readingProgress: true, skeletonLoading: true },
   config.features || {}
 );
+
+// docs/build.js marks its pages with the slug whose article is already in the HTML.
+const builtSlug = document.getElementById("article").dataset.slug;
+const siteRoot = new URL("..", import.meta.url).pathname;
+const slugs = new Set(config.sidebar.flatMap((s) => s.children.map((c) => c.slug)));
+
+function pageHref(slug) {
+  if (!builtSlug) return `#${slug}`;
+  return slug === config.defaultPage ? siteRoot : `${siteRoot}${slug}/`;
+}
+
+function markdownUrl(slug) {
+  return new URL(`../docs/${slug}.md`, import.meta.url);
+}
 
 // ========== Render Navbar ==========
 function renderNavbar() {
@@ -20,15 +36,7 @@ function renderNavbar() {
     ? `${config.name} | ${config.description}`
     : config.name;
 
-  const navLinks = document.querySelector(".navbar-links");
-  navLinks.innerHTML = config.navLinks
-    .map((link) => {
-      const external = link.external
-        ? ' target="_blank" rel="noopener"'
-        : "";
-      return `<a href="${link.href}"${external}>${link.label}</a>`;
-    })
-    .join("");
+  document.querySelector(".navbar-links").innerHTML = navHtml(pageHref);
 
   // Profile link (author branding)
   const profileLink = document.getElementById("profile-link");
@@ -38,26 +46,7 @@ function renderNavbar() {
     profileLink.title = config.author.url;
   }
 
-  // Footer
-  const footer = document.querySelector(".footer");
-  const authorName = config.author?.name || "us";
-  const authorUrl = config.author?.url || "https://github.com/us";
-  const githubLink = config.navLinks?.find(l => l.href?.includes("github.com"))?.href || "#";
-
-  let footerLeft = config.footer?.left || "";
-  let footerRight = config.footer?.right || "";
-
-  footer.innerHTML = `
-    <div class="footer-col">
-      <span class="footer-project">${config.name}</span>
-      <span class="footer-license">${footerLeft}</span>
-    </div>
-    <div class="footer-col footer-col-right">
-      ${githubLink !== "#" ? `<a href="${githubLink}" target="_blank" rel="noopener">GitHub</a>` : ""}
-      <a href="${authorUrl}" target="_blank" rel="noopener">Created by ${authorName}</a>
-      <span class="footer-license">${footerRight}</span>
-    </div>
-  `;
+  document.querySelector(".footer").innerHTML = footerHtml();
 }
 
 // ========== Apply Custom Theme ==========
@@ -65,25 +54,7 @@ function applyThemeOverrides() {
   if (!config.theme) return;
 
   const style = document.createElement("style");
-  let css = "";
-
-  if (config.theme.light) {
-    css += '[data-theme="light"] {\n';
-    for (const [prop, val] of Object.entries(config.theme.light)) {
-      css += `  ${prop}: ${val};\n`;
-    }
-    css += "}\n";
-  }
-
-  if (config.theme.dark) {
-    css += '[data-theme="dark"] {\n';
-    for (const [prop, val] of Object.entries(config.theme.dark)) {
-      css += `  ${prop}: ${val};\n`;
-    }
-    css += "}\n";
-  }
-
-  style.textContent = css;
+  style.textContent = themeCss();
   document.head.appendChild(style);
   // Overrides may change --paper, so re-sync the browser chrome color.
   document
@@ -92,133 +63,6 @@ function applyThemeOverrides() {
       "content",
       getComputedStyle(document.documentElement).getPropertyValue("--paper").trim()
     );
-}
-
-// ========== Minimal Markdown Parser ==========
-function parseMarkdown(md) {
-  if (/^\s*</.test(md)) {
-    return md;
-  }
-
-  let html = md;
-
-  // Extract code blocks and inline code FIRST to protect from further parsing
-  const codeBlocks = [];
-  const inlineCodes = [];
-
-  // Code blocks (fenced): extract and replace with placeholders
-  html = html.replace(
-    /```(\w*)\n([\s\S]*?)```/g,
-    (_, lang, code) => {
-      const escaped = code.trim()
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
-      const langAttr = lang ? ` class="language-${lang}"` : "";
-      const dataLang = lang ? ` data-lang="${lang}"` : "";
-      const placeholder = `\x00CODEBLOCK${codeBlocks.length}\x00`;
-      codeBlocks.push(`<pre${dataLang}><code${langAttr}>${escaped}</code></pre>`);
-      return placeholder;
-    }
-  );
-
-  // Inline code: extract and replace with placeholders
-  html = html.replace(/`([^`]+)`/g, (_, code) => {
-    const placeholder = `\x00INLINECODE${inlineCodes.length}\x00`;
-    inlineCodes.push(`<code>${code}</code>`);
-    return placeholder;
-  });
-
-  // Now safe to parse markdown: code content is protected
-
-  // Headings
-  html = html.replace(/^#### (.+)$/gm, "<h4>$1</h4>");
-  html = html.replace(/^### (.+)$/gm, "<h3>$1</h3>");
-  html = html.replace(/^## (.+)$/gm, "<h2>$1</h2>");
-  html = html.replace(/^# (.+)$/gm, "<h1>$1</h1>");
-
-  // Horizontal rules
-  html = html.replace(/^---$/gm, "<hr>");
-
-  // Bold and italic
-  html = html.replace(/\*\*\*(.+?)\*\*\*/g, "<strong><em>$1</em></strong>");
-  html = html.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
-  html = html.replace(/\*(.+?)\*/g, "<em>$1</em>");
-
-  // Images (before links)
-  html = html.replace(
-    /!\[([^\]]*)\]\(([^)]+)\)/g,
-    '<img src="$2" alt="$1" loading="lazy">'
-  );
-
-  // Links
-  html = html.replace(
-    /\[([^\]]+)\]\(([^)]+)\)/g,
-    '<a href="$2">$1</a>'
-  );
-
-  // Blockquotes
-  html = html.replace(/^&gt; (.+)$/gm, "<blockquote><p>$1</p></blockquote>");
-
-  // Unordered lists
-  html = html.replace(/^(\s*)[-*] (.+)$/gm, "$1<li>$2</li>");
-  html = html.replace(/((?:<li>.*<\/li>\n?)+)/g, "<ul>$1</ul>");
-
-  // Ordered lists
-  html = html.replace(/^\d+\. (.+)$/gm, "<li>$1</li>");
-
-  // Tables
-  html = html.replace(
-    /^\|(.+)\|\s*\n\|[-| :]+\|\s*\n((?:\|.+\|\s*\n?)*)/gm,
-    (_, header, body) => {
-      const headers = header
-        .split("|")
-        .map((h) => h.trim())
-        .filter(Boolean);
-      const rows = body
-        .trim()
-        .split("\n")
-        .map((row) =>
-          row
-            .split("|")
-            .map((c) => c.trim())
-            .filter(Boolean)
-        );
-
-      let table = "<table><thead><tr>";
-      headers.forEach((h) => (table += `<th>${h}</th>`));
-      table += "</tr></thead><tbody>";
-      rows.forEach((row) => {
-        table += "<tr>";
-        row.forEach((cell) => (table += `<td>${cell}</td>`));
-        table += "</tr>";
-      });
-      table += "</tbody></table>";
-      return table;
-    }
-  );
-
-  // Paragraphs
-  html = html
-    .split("\n\n")
-    .map((block) => {
-      const trimmed = block.trim();
-      if (!trimmed) return "";
-      if (/^</.test(trimmed)) return trimmed;
-      if (/^\x00CODEBLOCK/.test(trimmed)) return trimmed;
-      return `<p>${trimmed.replace(/\n/g, "<br>")}</p>`;
-    })
-    .join("\n");
-
-  // Restore code blocks and inline code
-  codeBlocks.forEach((block, i) => {
-    html = html.replace(`\x00CODEBLOCK${i}\x00`, block);
-  });
-  inlineCodes.forEach((code, i) => {
-    html = html.replace(`\x00INLINECODE${i}\x00`, code);
-  });
-
-  return html;
 }
 
 // ========== Strip markdown for search indexing ==========
@@ -239,40 +83,19 @@ function stripMarkdown(md) {
     .trim();
 }
 
-// ========== Sidebar Rendering ==========
+// ========== Sidebar ==========
 function renderSidebar() {
+  document.getElementById("sidebar-nav").innerHTML = sidebarHtml(getCurrentSlug(), pageHref);
+  bindSidebar();
+}
+
+function bindSidebar() {
   const nav = document.getElementById("sidebar-nav");
-  const currentSlug = getCurrentSlug();
-
-  nav.innerHTML = config.sidebar
-    .map((section, i) => {
-      const hasActiveChild = section.children.some(
-        (c) => c.slug === currentSlug
-      );
-      const isOpen = hasActiveChild;
-
-      return `
-        <div class="sidebar-section">
-          <button class="sidebar-group-toggle ${isOpen ? "open" : ""}" data-section="${section.title}" aria-expanded="${isOpen}" aria-controls="sidebar-group-${i}">
-            ${section.title}
-            <span class="chevron">&#9654;</span>
-          </button>
-          <div class="sidebar-group-children ${isOpen ? "open" : ""}" id="sidebar-group-${i}"${isOpen ? "" : " inert"}>
-            ${section.children
-              .map(
-                (child) => `
-              <a href="#${child.slug}" class="sidebar-link ${child.slug === currentSlug ? "active" : ""}">${child.title}</a>
-            `
-              )
-              .join("")}
-          </div>
-        </div>
-      `;
-    })
-    .join("");
 
   // Toggle section collapse
   nav.querySelectorAll(".sidebar-group-toggle").forEach((btn) => {
+    // Set here, not in the markup, so the groups stay usable without JavaScript.
+    btn.nextElementSibling.inert = !btn.classList.contains("open");
     btn.addEventListener("click", () => {
       const open = btn.classList.toggle("open");
       btn.setAttribute("aria-expanded", open);
@@ -379,7 +202,7 @@ function initReadingProgress() {
 
 // ========== Routing ==========
 function getCurrentSlug() {
-  return window.location.hash.slice(1) || config.defaultPage;
+  return builtSlug || window.location.hash.slice(1) || config.defaultPage;
 }
 
 function getPageTitle(slug) {
@@ -396,7 +219,7 @@ async function loadPage(slug) {
   showContentSkeleton();
 
   try {
-    const response = await fetch(`docs/${slug}.md`);
+    const response = await fetch(markdownUrl(slug));
     if (!response.ok) throw new Error("Not found");
     const md = await response.text();
     article.innerHTML = parseMarkdown(md);
@@ -470,12 +293,12 @@ async function buildSearchIndex() {
   for (const section of config.sidebar) {
     for (const child of section.children) {
       try {
-        const response = await fetch(`docs/${child.slug}.md`);
+        const response = await fetch(markdownUrl(child.slug));
         if (!response.ok) continue;
         const md = await response.text();
         pages.push({
           title: child.title,
-          slug: child.slug,
+          url: pageHref(child.slug),
           content: stripMarkdown(md),
         });
       } catch {
@@ -488,16 +311,39 @@ async function buildSearchIndex() {
 }
 
 // ========== Init ==========
-function init() {
+// Links from before every topic had its own URL look like /wend/#slug.
+function redirectFragmentUrl() {
+  const slug = window.location.hash.slice(1);
+  const onRoot = [siteRoot, `${siteRoot}index.html`].includes(window.location.pathname);
+  if (!onRoot || !slugs.has(slug)) return false;
+  window.location.replace(pageHref(slug));
+  return true;
+}
+
+function initBuiltPage() {
+  if (redirectFragmentUrl()) return;
+  window.addEventListener("hashchange", redirectFragmentUrl);
+  bindSidebar();
+  addCodeCopyButtons(document.getElementById("article"));
+}
+
+function initPreview() {
   renderNavbar();
   applyThemeOverrides();
   loadPage(getCurrentSlug());
-  initReadingProgress();
 
   window.addEventListener("hashchange", () => {
+    // A heading anchor scrolls within the page; it is not another page.
+    const hash = window.location.hash.slice(1);
+    if (!slugs.has(hash) && document.getElementById(hash)) return;
     loadPage(getCurrentSlug());
   });
+}
 
+function init() {
+  if (builtSlug) initBuiltPage();
+  else initPreview();
+  initReadingProgress();
   buildSearchIndex();
 }
 

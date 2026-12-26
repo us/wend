@@ -96,7 +96,7 @@ class SearchEngine {
   buildIndex(pages) {
     this.index = pages.map((page) => ({
       title: page.title,
-      slug: page.slug,
+      url: page.url,
       content: page.content.toLowerCase(),
       rawContent: page.content,
     }));
@@ -120,7 +120,7 @@ class SearchEngine {
       const snippet = this.getSnippet(page.rawContent, terms[0]);
       matches.push({
         title: page.title,
-        slug: page.slug,
+        url: page.url,
         snippet,
       });
     }
@@ -164,7 +164,7 @@ class SearchEngine {
     this.results.innerHTML = matches
       .map(
         (match, i) => `
-      <div class="search-result-item" role="option" aria-selected="false" id="search-opt-${i}" data-slug="${match.slug}">
+      <div class="search-result-item" role="option" aria-selected="false" id="search-opt-${i}" data-url="${match.url}">
         <div class="search-result-title">${this.highlightTerms(match.title, terms)}</div>
         <div class="search-result-snippet">${this.highlightTerms(match.snippet, terms)}</div>
       </div>
@@ -174,8 +174,8 @@ class SearchEngine {
 
     this.results.querySelectorAll(".search-result-item").forEach((item) => {
       item.addEventListener("click", () => {
-        window.location.hash = item.dataset.slug;
         this.close();
+        window.location.assign(item.dataset.url);
       });
     });
   }
