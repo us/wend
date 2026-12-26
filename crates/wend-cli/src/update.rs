@@ -9,6 +9,7 @@
 //! `wend-<target>.tar.gz` holding a `wend` binary, Windows ships
 //! `wend-<target>.zip` holding `wend.exe`, each with a `.sha256` sidecar.
 
+use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -386,34 +387,9 @@ fn check_sha256(archive: &Path, checksum_file: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(unix)]
 fn sha256_of(archive: &Path) -> Result<String, String> {
-    let out = Command::new("shasum")
-        .args(["-a", "256"])
-        .arg(archive)
-        .output()
-        .map_err(|e| format!("shasum is not installed: {e}"))?;
-    if !out.status.success() {
-        return Err("shasum failed".to_string());
-    }
-    let got = String::from_utf8_lossy(&out.stdout);
-    Ok(got.split_whitespace().next().unwrap_or("").to_string())
-}
-
-#[cfg(windows)]
-fn sha256_of(archive: &Path) -> Result<String, String> {
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-Command"])
-        .arg(format!(
-            "(Get-FileHash '{}' -Algorithm SHA256).Hash",
-            archive.display()
-        ))
-        .output()
-        .map_err(|e| format!("powershell is not available: {e}"))?;
-    if !out.status.success() {
-        return Err("Get-FileHash failed".to_string());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let bytes = std::fs::read(archive).map_err(|e| format!("cannot read the archive: {e}"))?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
 #[cfg(test)]

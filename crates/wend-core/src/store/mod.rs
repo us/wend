@@ -219,13 +219,35 @@ pub struct Store {
     conn: Connection,
 }
 
+/// Switch a file to WAL; a no-op once it is. SQLite does not wait for the lock
+/// this needs, whatever the busy timeout says, so two first runs at the same
+/// time would fail: try again for as long as that timeout.
+fn use_wal(conn: &Connection) -> Result<()> {
+    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        // The mode comes back as a row ("memory" for an in-memory database).
+        match conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(())) {
+            Err(e)
+                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                    && std::time::Instant::now() < give_up =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            done => return Ok(done?),
+        }
+    }
+}
+
 impl Store {
     /// Open (creating if needed) the index at `path`.
     pub fn open(path: &Path) -> Result<Store> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
+        // Every transaction here writes. Taking the write lock at its start
+        // waits for another wend; taking it after a read fails at once.
+        conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         Self::init(&conn)?;
         #[cfg(unix)]
         restrict_perms(path);
@@ -240,9 +262,9 @@ impl Store {
     }
 
     fn init(conn: &Connection) -> Result<()> {
-        // journal_mode returns a row → read it with query_row (also confirms WAL
-        // on file DBs; an in-memory DB returns "memory", which is fine).
-        let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+        // First: the steps below wait for another wend too.
+        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+        use_wal(conn)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", true)?; // required for ON DELETE CASCADE
         conn.pragma_update(None, "temp_store", "MEMORY")?;
@@ -250,7 +272,6 @@ impl Store {
         // replaces), so a deleted session's text does not linger in free
         // space.
         conn.pragma_update(None, "secure_delete", true)?;
-        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
         schema::migrate(conn)?;
         Ok(())
     }

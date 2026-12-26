@@ -154,3 +154,49 @@ fn a_second_machine_logs_in_to_the_server_it_names() {
     assert!(out.status.success(), "{out:?}");
     assert!(seen.lock().unwrap()[0].body.contains("wend_enr_x"));
 }
+
+/// Agents call wend in parallel, and each call updates the index.
+#[test]
+fn searches_at_the_same_time_all_update_the_index() {
+    let home = tempfile::tempdir().unwrap();
+    for i in 0..150 {
+        let id = format!("{i:08}-1111-4111-8111-111111111111");
+        session(home.path(), &id, "retry the webhook with a backoff");
+    }
+    let outputs: Vec<Output> = std::thread::scope(|s| {
+        let runs: Vec<_> = (0..4)
+            .map(|_| {
+                s.spawn(|| {
+                    run(
+                        home.path(),
+                        &["search", "webhook", "--json", "--limit", "500"],
+                    )
+                })
+            })
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    for out in outputs {
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stderr.is_empty(), "{out:?}");
+        let hits: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(hits.as_array().unwrap().len(), 150);
+    }
+}
+
+#[test]
+fn a_team_named_without_an_equals_sign_is_not_searched_for() {
+    let home = tempfile::tempdir().unwrap();
+    let err = error(home.path(), &["search", "webhook", "--team", "acme"]);
+    assert!(err.contains("--team=acme"), "{err}");
+    // The query may follow the flag; this gets as far as the login.
+    let err = error(home.path(), &["search", "--team", "webhook", "retry"]);
+    assert!(err.contains("not logged in"), "{err}");
+}
+
+#[test]
+fn a_session_id_with_wide_characters_is_shortened_whole() {
+    let home = tempfile::tempdir().unwrap();
+    session(home.path(), "sessiönölçüm", "retry the webhook");
+    assert!(ok(home.path(), &[]).contains("wend show sessiönö"));
+}
