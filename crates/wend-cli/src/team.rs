@@ -17,6 +17,9 @@ use crate::cloud::{self, Client, CloudSession, ServerError, Shown};
 use crate::render::{safe, shell_quote};
 use crate::sync;
 
+mod session;
+pub use session::hook as share_hook;
+
 fn say(line: &str) {
     println!("{}", safe(line));
 }
@@ -61,6 +64,9 @@ struct Team {
     pending: Vec<Pending>,
     #[serde(default)]
     shares: Vec<Share>,
+    /// Sessions shared one by one.
+    #[serde(default)]
+    session_shares: Vec<session::SessionShare>,
     #[serde(default)]
     uncovered: Vec<Uncovered>,
     /// The caller's sessions covered by more than one of their shares.
@@ -503,11 +509,11 @@ fn ls_lines(all: &Teams, only: Option<&str>) -> Result<Vec<String>> {
                 all.who(&p.added_by)
             ));
         }
-        if t.shares.is_empty() {
+        if t.shares.is_empty() && t.session_shares.is_empty() {
             out.push(
                 "  shares: none yet; a member runs `wend share` in a repository, or `wend share --folder` in a project folder".into(),
             );
-        } else {
+        } else if !t.shares.is_empty() {
             out.push("  shares:".into());
             for s in &t.shares {
                 out.push(format!(
@@ -519,6 +525,7 @@ fn ls_lines(all: &Teams, only: Option<&str>) -> Result<Vec<String>> {
                 ));
             }
         }
+        out.extend(session::ls_lines(all, t));
         for u in &t.uncovered {
             out.push(format!(
                 "  not covered: {} ({} sessions) no longer matches your share; run `wend share` there",
@@ -630,7 +637,7 @@ fn members_line(all: &Teams, t: &Team) -> String {
 }
 
 /// This user's home folder, as `normalize_cwd` writes it.
-fn home_folder() -> Option<String> {
+pub(crate) fn home_folder() -> Option<String> {
     ["HOME", "USERPROFILE"]
         .iter()
         .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
@@ -766,7 +773,10 @@ fn share_folder(team: Option<String>, yes: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn share(team: Option<String>, yes: bool, folder: bool) -> Result<()> {
+pub fn share(team: Option<String>, yes: bool, folder: bool, session: Option<String>) -> Result<()> {
+    if let Some(id) = session {
+        return session::share(team.as_deref(), yes, &id);
+    }
     if folder {
         return share_folder(team, yes);
     }
@@ -879,6 +889,12 @@ pub fn unshare(name: Option<String>, team: Option<String>, yes: bool) -> Result<
     };
     // By name or id, from anywhere: exactly one share, after a confirmation.
     if let Some(n) = &name {
+        // A repository or folder share of that name goes first.
+        if shares_named(&all, &scope, n).is_empty()
+            && session::unshare(&client, &all, &scope, n, yes)?
+        {
+            return Ok(());
+        }
         let target = named_share(&all, &scope, n)?;
         let (t, s) = target;
         say(&format!(
@@ -943,17 +959,23 @@ pub fn unshare(name: Option<String>, team: Option<String>, yes: bool) -> Result<
     Ok(())
 }
 
-/// The one share of the caller named `n` (or with id `n`) in `scope`; a name
-/// that several shares carry is refused with their ids.
-fn named_share<'a>(all: &'a Teams, scope: &[&'a Team], n: &str) -> Result<(&'a Team, &'a Share)> {
+/// The caller's repository and folder shares in `scope` named `n`, or with
+/// id `n`.
+fn shares_named<'a>(all: &Teams, scope: &[&'a Team], n: &str) -> Vec<(&'a Team, &'a Share)> {
     let mine = |s: &Share| all.me.as_deref().is_none_or(|m| m == s.member);
-    let found: Vec<(&Team, &Share)> = scope
+    scope
         .iter()
         .flat_map(|t| t.shares.iter().map(move |s| (*t, s)))
         .filter(|(_, s)| mine(s) && (s.name == n || s.id == n))
-        .collect();
+        .collect()
+}
+
+/// The one share of the caller named `n` (or with id `n`) in `scope`; a name
+/// that several shares carry is refused with their ids.
+fn named_share<'a>(all: &'a Teams, scope: &[&'a Team], n: &str) -> Result<(&'a Team, &'a Share)> {
+    let found = shares_named(all, scope, n);
     match found.as_slice() {
-        [] => bail!("no share of yours named '{n}'; `wend team ls` lists the shares"),
+        [] => bail!("no share or shared session of yours named '{n}'; `wend team ls` lists them"),
         [one] => Ok(*one),
         many => {
             let list: Vec<String> = many

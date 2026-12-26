@@ -303,6 +303,7 @@ fn install_to(latest: &Release, current: &str, exe: &Path) -> anyhow::Result<()>
         latest.version,
         exe.display()
     )?;
+    writeln!(out, "`wend setup` brings your agents up to date too")?;
     Ok(())
 }
 

@@ -62,6 +62,19 @@
         Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
 
+    # Asks whether Claude Code, Codex and opencode get wend too. Only with a
+    # person at the terminal: a script never changes anyone's agents.
+    if (-not ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected)) {
+        # A wend before 0.6.0 has no setup; its complaint ends up in the catch.
+        try {
+            & $exe setup --help *> $null
+            if ($LASTEXITCODE -eq 0) {
+                Write-Host ''
+                & $exe setup
+            }
+        } catch { }
+    }
+
     if (($env:Path -split ';') -notcontains $dir) {
         if ($env:WEND_INSTALL_DIR) {
             Write-Host "$dir is not on your PATH. Add it to run wend by its name."

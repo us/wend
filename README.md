@@ -160,6 +160,7 @@ prefixes list the candidates. Results are tagged by source
 wend team create core && wend team add core alice@acme.io   # alice runs `wend team accept`
 wend share                      # inside a repository: its sessions, past and future
 wend share --folder             # in a project folder: every session started in it or below
+wend share 7242d5ee             # one session and nothing else; prints a link for the team
 wend search --team "why redis"  # search what teammates shared
 wend team ls                    # members, shares, and what is not covered
 wend unshare                    # every share of yours covering this folder, after a confirmation
@@ -201,15 +202,11 @@ opencode edits are not traced yet.
 
 The **`wend-why`** skill answers "why is this like this / why did we choose X"
 with `wend why` and `wend search`, citing each session. Codex and opencode read
-the same file as a native skill; link it once:
-
-```bash
-git clone https://github.com/us/wend ~/wend
-ln -s ~/wend/plugin/skills/wend-why ~/.agents/skills/wend-why             # Codex
-ln -s ~/wend/plugin/skills/wend-why ~/.config/opencode/skills/wend-why    # opencode
-```
+the same file as a native skill; `wend setup` puts it in `~/.agents/skills`.
 
 ## Use it from inside Claude Code (plugin)
+
+The installer offers it, and `wend setup` adds or updates it. By hand:
 
 ```bash
 claude plugin marketplace add us/wend
@@ -220,6 +217,8 @@ This adds:
   about X?", "recover the compacted history") and calls `wend`,
 - a **`wend-why`** skill for "why is this like this" questions (see above),
 - a **`/wend:search`** command,
+- a **`/wend:share`** command that shares the session you are in with your team:
+  a preview first, then `/wend:share yes` prints a link only the team can open,
 - a **SessionStart hook** that reads new sessions in the background,
 - a **SessionEnd hook** that syncs to wend cloud, only when you are logged in.
 

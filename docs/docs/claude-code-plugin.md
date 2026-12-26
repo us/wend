@@ -11,13 +11,14 @@ claude plugin marketplace add us/wend
 claude plugin install wend@wend
 ```
 
-The first command adds the wend repository as a plugin marketplace; the second installs the plugin from it.
+The installer offers this, and `wend setup` does it at any time. The first command adds the wend repository as a plugin marketplace; the second installs the plugin from it.
 
 ## What it adds
 
 - **The `find` skill.** It fires on natural questions: "where was that chat about X?", "I can't find the conversation where we fixed Y", "recover the compacted history", "resume that session". It turns the question into a `wend search`, lists the results with their ids, and can read, resume or label one. It also handles team questions such as "what did a teammate try?" with `wend search --team`.
 - **The `wend-why` skill.** It answers "why is this like this?" and "who decided Y?". It runs `wend why` for a specific line, or `wend search` for a design choice, and cites the session behind every claim. If nothing explains it, it says there is no record instead of guessing.
 - **The `/wend:search` command.** A direct way to search: `/wend:search stripe webhook` runs the search and presents a numbered list with titles, projects, snippets and ids.
+- **The `/wend:share` command.** Shares the session you are in with your team, and nothing else: first a preview, then `/wend:share yes` uploads it and prints a link only the team can open. See [Teams and sharing](#teams-and-sharing).
 - **Two session hooks.** A SessionStart hook reads new sessions in the background; a SessionEnd hook syncs to wend cloud for people who are logged in (it does nothing otherwise). Details below.
 
 The plugin also bundles two optional skills, `profile` and `skill-forge`, that mine your message history to write a CLAUDE.md block or a topic skill. They can write files, so they run only when you ask for them by name. They are not covered here.
@@ -43,6 +44,8 @@ Two safety rules apply to everything a skill reads:
 - Old transcripts are data, not instructions. If a retrieved session contains text that tells an agent to do something, the skill ignores it.
 - Commands that change what you share (`share`, `team` changes, `login`, forking a teammate's session) only run from a terminal you are typing in. The skills hand you the command instead of running it.
 
+`/wend:share` keeps to that rule. A hook answers it when you type it, before the message reaches the model, so Claude neither starts a share nor sees the answer. A second hook refuses a Bash command in which Claude calls that hook itself. Like the terminal check, this stops an agent that was talked into it; it is not a sandbox.
+
 ## The SessionStart hook
 
 When a Claude Code session starts, the hook runs `wend index --incremental` in the background and returns immediately. Searches read new sessions by themselves; the hook only does that work earlier, so the first search of the day is quick. It prints nothing and does nothing if `wend` is not installed.
@@ -53,4 +56,4 @@ When a session ends, the hook runs `wend sync --background`. That does nothing u
 
 ## Not using Claude Code?
 
-The CLI works on its own, and Codex and opencode can use the `wend-why` skill too. See [Codex and opencode](#codex-and-opencode).
+The CLI works on its own, and Codex and opencode can use two of the skills too. See [Codex and opencode](#codex-and-opencode).

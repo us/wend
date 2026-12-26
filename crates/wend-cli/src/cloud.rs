@@ -183,7 +183,20 @@ impl Client {
         json_or_error(resp)
     }
 
-    pub(crate) fn delete(&self, path: &str) -> Result<()> {
+    /// PUT a JSON body; the reply is only a status.
+    pub(crate) fn put_json(&self, path: &str, body: &serde_json::Value) -> Result<()> {
+        let resp = self
+            .agent
+            .put(self.url(path))
+            .header("Authorization", self.auth())
+            .header("x-wend-machine", &self.machine)
+            .send_json(body)
+            .map_err(|e| self.unreachable(e))?;
+        json_or_error::<serde_json::Value>(resp).map(|_| ())
+    }
+
+    /// DELETE; the reply's JSON body, `Null` without one.
+    pub(crate) fn delete(&self, path: &str) -> Result<serde_json::Value> {
         let resp = self
             .agent
             .delete(self.url(path))
@@ -191,7 +204,7 @@ impl Client {
             .header("x-wend-machine", &self.machine)
             .call()
             .map_err(|e| self.unreachable(e))?;
-        json_or_error::<serde_json::Value>(resp).map(|_| ())
+        json_or_error(resp)
     }
 }
 
@@ -243,6 +256,18 @@ impl std::fmt::Display for ServerError {
 }
 
 impl std::error::Error for ServerError {}
+
+/// A 404 with no `{"error"}` body is a server without the route: say so
+/// instead of "not found". A 404 that names an error (a device that is not
+/// yours) passes through.
+pub(crate) fn unsupported(cmd: &str) -> impl Fn(anyhow::Error) -> anyhow::Error + '_ {
+    move |e| match e.downcast_ref::<ServerError>() {
+        Some(se) if se.status == 404 && se.body.get("error").is_none() => {
+            anyhow!("this wend cloud server does not support `{cmd}` yet")
+        }
+        _ => e,
+    }
+}
 
 /// Ask on stderr; only `y` or `yes` is a yes, anything else (Enter too) is no.
 pub(crate) fn yes_no(prompt: &str) -> bool {

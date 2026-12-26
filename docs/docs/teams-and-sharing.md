@@ -8,7 +8,7 @@ Those steps have their own pages: [wend cloud: getting started](#cloud-getting-s
 
 ## Share with a team
 
-Teams are groups of cloud accounts. Sharing is per repository or folder, and only what you share is visible to teammates.
+Teams are groups of cloud accounts. You share a repository, a folder or one session, and only what you share is visible to teammates.
 
 ```bash
 wend team create core
@@ -33,6 +33,29 @@ That shares every session started in the current folder or below it, on this mac
 
 Teammates never see the absolute paths of your folders, but transcripts themselves can contain file paths, so look at the preview before you confirm.
 
+### Share one session
+
+To show a teammate one conversation and nothing else, type this in Claude Code, in the session itself:
+
+```text
+/wend:share
+```
+
+It shows what would go: the title, how many messages, which secrets were removed and who is in the team. Nothing is uploaded yet. `/wend:share yes` uploads that one session and prints a link. In more than one team, name it: `/wend:share core`.
+
+From a terminal the same works for a session of any tool, by the id `wend search` prints:
+
+```bash
+wend share 7242d5ee
+```
+
+- **Only members of the team can open the link**, after signing in. There is no public link.
+- Your other sessions stay where they are. Sharing one session does not start syncing the rest.
+- What you add to the session later stays on your machine until you share it again. On a machine that syncs this tool, it follows by itself.
+- Everyone in the team, now or later, can read the whole session: what you and the agent wrote, tool output such as file contents, and what your setup adds to it, such as CLAUDE.md. Known secret patterns are removed first, but read [what scrubbing cannot catch](#privacy).
+
+`wend unshare 7242d5ee` closes the link. The copy in your own account stays; delete it in the web app if you want it gone.
+
 ### Search what the team shared
 
 ```bash
@@ -50,7 +73,7 @@ wend team ls
 wend unshare
 ```
 
-`wend team ls` lists your teams with their members, pending invitations, your shares, and what is not covered by any share. `wend unshare` with no argument removes every share of yours that covers the current folder, after a confirmation. Give it a share name as `wend team ls` prints it to remove one share, and `--team NAME` to limit it to one team.
+`wend team ls` lists your teams with their members, pending invitations, your shares, and what is not covered by any share. `wend unshare` with no argument removes every share of yours that covers the current folder, after a confirmation. Give it a share name or a session id as `wend team ls` prints it to remove one share, and `--team NAME` to limit it to one team.
 
 ### Team membership
 
@@ -66,7 +89,7 @@ wend unshare
 
 ## Commands that only run in a terminal
 
-Commands that change what you share or who can reach your account (`login`, `share`, `offload`, `web`, `devices add`, `devices revoke`, `team create`, `add`, `accept`, `remove` and `delete`, forking a teammate's session with `resume`, and `sync --yes` when it would add a source never uploaded before) refuse to run unless a person is at a terminal. This protects agents that run with pre-approved permissions, such as wend's own skills, from being talked into sharing something.
+Commands that change what you share or who can reach your account (`login`, `share`, `offload`, `web`, `devices add`, `devices revoke`, `team create`, `add`, `accept`, `remove` and `delete`, forking a teammate's session with `resume`, and `sync --yes` when it would add a source never uploaded before) refuse to run unless a person is at a terminal. The one way without a terminal is `/wend:share`, typed by you in Claude Code. This protects agents that run with pre-approved permissions, such as wend's own skills, from being talked into sharing something.
 
 ```text
 error: wend login changes what you share; run it yourself in a terminal

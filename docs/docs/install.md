@@ -27,7 +27,9 @@ It downloads the newest release for your platform, compares it with the publishe
 - **macOS and Linux:** over the `wend` you already have when that folder is yours, else into `/usr/local/bin` when it is on your PATH and you can write there, else into `~/.local/bin`. If that last folder is not on your PATH yet, the installer adds one line to your shell profile and says so.
 - **Windows:** into `%LOCALAPPDATA%\Programs\wend`, which it adds to your user PATH.
 
-Two environment variables change that:
+At the end it looks for Claude Code, Codex and opencode, shows what it would add to them and asks once; Enter is yes. Claude Code gets [the plugin](#claude-code-plugin), Codex and opencode get [two skills](#codex-and-opencode). Say no and nothing is added; `wend setup` asks again. Without a terminal, in a script or CI, it does not ask and adds nothing.
+
+Two environment variables change where it goes:
 
 | Variable | Effect |
 |---|---|
@@ -77,8 +79,8 @@ If your sessions live elsewhere, set these:
 wend update
 ```
 
-It replaces the binary with the newest release. `wend update --check` only reports what that is.
+It replaces the binary with the newest release. `wend update --check` only reports what that is. `wend setup` then updates the plugin and the skills.
 
 ## Remove
 
-Delete the `wend` binary and the index file; `wend doctor` prints where the index is. If you use the plugin, `claude plugin uninstall wend@wend`. Your sessions are not touched.
+Delete the `wend` binary and the index file; `wend doctor` prints where the index is. If you use the plugin, `claude plugin uninstall wend@wend`; for Codex and opencode, delete `wend-why` and `wend-share` in `~/.agents/skills`. Your sessions are not touched.

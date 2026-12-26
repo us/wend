@@ -4,6 +4,7 @@ mod cli;
 mod cloud;
 mod fresh;
 mod render;
+mod setup;
 mod sync;
 mod team;
 mod update;
@@ -619,10 +620,17 @@ fn run(args: Cli) -> Result<()> {
             }
             team::run(action)
         }
-        Command::Share { team, yes, folder } => {
+        Command::Share {
+            session,
+            team,
+            yes,
+            folder,
+        } => {
             require_terminal("wend share")?;
-            team::share(team, yes, folder)
+            team::share(team, yes, folder, session)
         }
+        Command::ShareHook => team::share_hook(),
+        Command::Setup { yes } => setup::setup(yes),
         Command::Unshare { name, team, yes } => team::unshare(name, team, yes),
         Command::Sync {
             dry_run,
@@ -1123,6 +1131,13 @@ fn resolve_or_report(store: &Store, id: &str) -> Result<SessionRef> {
             // an exact full-id match disambiguates
             if let Some(exact) = candidates.iter().find(|s| s.session_id == id) {
                 return Ok(exact.clone());
+            }
+            // Codex subagents are indexed under their session's id: still one.
+            if candidates[1..]
+                .iter()
+                .all(|s| s.session_id == candidates[0].session_id)
+            {
+                return Ok(candidates[0].clone());
             }
             eprintln!("ambiguous id '{id}': {n} sessions match:");
             for c in &candidates {

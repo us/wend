@@ -11,6 +11,30 @@
         ]
       }
     ],
+    "UserPromptExpansion": [
+      {
+        "matcher": "wend:share|wend:wend-share",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/share.sh",
+            "timeout": 300
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(*share-hook*)",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/no-agent-share.sh"
+          }
+        ]
+      }
+    ],
     "SessionEnd": [
       {
         "hooks": [
