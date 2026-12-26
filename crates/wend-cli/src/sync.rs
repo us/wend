@@ -728,7 +728,7 @@ fn line_cwd(line: &str) -> Option<String> {
 /// Root commit and remotes of the repo at `cwd`, cached per directory. `None`
 /// when the directory is gone, relative, or not a git repo. Recorded now,
 /// while the directory still exists; team sharing matches on it later.
-fn fingerprint(cwd: &str) -> Option<Fingerprint> {
+pub(crate) fn fingerprint(cwd: &str) -> Option<Fingerprint> {
     static CACHE: OnceLock<Mutex<HashMap<String, Option<Fingerprint>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Some(f) = cache.lock().ok()?.get(cwd) {

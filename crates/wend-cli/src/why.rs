@@ -380,6 +380,17 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    /// Is a checkout with this fingerprint the asking repository: the same root
+    /// commit, or a shared remote? Agents often edit in a worktree beside the
+    /// checkout they were started in.
+    fn same_repo(&self, f: &sync::Fingerprint) -> bool {
+        let root = f.root_commit.as_deref();
+        root.is_some_and(|r| !r.is_empty() && r == self.root_commit)
+            || wend_core::remote::normalize_set(&f.remotes)
+                .iter()
+                .any(|r| self.remotes.contains(r))
+    }
+
     fn query(&self) -> WhyQuery {
         WhyQuery {
             hashes: self.hashes.clone(),
@@ -489,6 +500,9 @@ struct TeamHit {
 /// One list in the one order, a session once (its best hit); `sent` is how
 /// many hashes the request held.
 pub(crate) fn merge(mut all: Vec<Found>, sent: usize) -> Vec<Found> {
+    // Without the target line, a match in another repository is a common line
+    // (`Ok(())`), not a trace of this commit.
+    all.retain(|f| f.hit.target || f.hit.qualified);
     all.sort_by(|a, b| order(&a.hit, &b.hit));
     let mut seen = std::collections::HashSet::new();
     all.retain(|f| seen.insert(f.hit.session_id.clone()));
@@ -515,7 +529,19 @@ fn ask(req: &Request, team: Option<&str>, local: bool) -> Result<Answers> {
     if team.is_none() {
         match crate::open_store() {
             Ok(store) => {
-                for hit in store.why(&req.query(), &SearchFilters::default(), &|_| false)? {
+                let in_repo = |transcript: &str| {
+                    let project = store.project_path_of(transcript).ok().flatten();
+                    project
+                        .and_then(|p| sync::fingerprint(&p))
+                        .is_some_and(|f| req.same_repo(&f))
+                };
+                for mut hit in store.why(&req.query(), &SearchFilters::default(), &in_repo)? {
+                    // The session's folder vouches for its edits, but an agent
+                    // can also edit a repository beside its own.
+                    hit.qualified &= Path::new(&hit.file)
+                        .parent()
+                        .and_then(|d| sync::fingerprint(&d.to_string_lossy()))
+                        .is_none_or(|f| req.same_repo(&f));
                     all.push(Found {
                         hit,
                         from: "local",
@@ -621,6 +647,9 @@ pub fn run(target: &str, team: Option<String>, local: bool, json: bool) -> Resul
     } else {
         for l in report_text(target, &t.blame, untraced.as_ref(), &hits, me.as_deref()) {
             println!("{}", safe(&l));
+        }
+        if hits.is_empty() && untraced.is_none() && team.is_none() {
+            println!("  if a subagent wrote it, index those too: wend index --include-subagents");
         }
     }
     Ok(())
@@ -1072,6 +1101,17 @@ mod tests {
             vec!["writer", "touch"],
             "a target match beats more overlap"
         );
+    }
+
+    #[test]
+    fn a_common_line_in_another_repository_is_no_trace() {
+        let mut elsewhere = found("elsewhere", false, 3, None);
+        elsewhere.hit.qualified = false;
+        let mut copy = found("copy", true, 3, None);
+        copy.hit.qualified = false;
+        let merged = merge(vec![elsewhere, copy, found("touch", false, 1, None)], 5);
+        let ids: Vec<&str> = merged.iter().map(|f| f.hit.session_id.as_str()).collect();
+        assert_eq!(ids, vec!["copy", "touch"]);
     }
 
     #[test]

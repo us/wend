@@ -97,18 +97,26 @@ fn setup() -> (tempfile::TempDir, std::path::PathBuf) {
 
 const OTHER: &str = "6c1d3a8f-2222-4333-8444-555566667777";
 const LONE: &str = "7d2e4b9a-3333-4444-8555-666677778888";
+const WORKTREE: &str = "8e3f5c0b-4444-4555-8666-777788889999";
+const UNRELATED: &str = "9f4a6d1c-5555-4666-8777-888899990000";
+const SIBLING: &str = "a05b7e2d-6666-4777-8888-99990000aaaa";
 const CONTENT: &str = "fn retry_budget() -> u32 { 7 }\nfn backoff_ms() -> u64 { 250 }\n";
 
 /// A Claude Code session, run in `file`'s grandparent folder, that wrote
 /// `file`.
 fn transcript(home: &Path, session: &str, file: &Path, content: &str) {
-    let cwd = file
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
+    transcript_in(
+        home,
+        session,
+        file.parent().unwrap().parent().unwrap(),
+        file,
+        content,
+    );
+}
+
+/// The same, run in `cwd`.
+fn transcript_in(home: &Path, session: &str, cwd: &Path, file: &Path, content: &str) {
+    let cwd = cwd.to_string_lossy().into_owned();
     let lines = [
         serde_json::json!({"type":"user","uuid":"u1","sessionId":session,"cwd":cwd,
             "timestamp":"2026-11-01T09:00:00.000Z",
@@ -188,6 +196,42 @@ fn the_same_path_in_another_repository_is_only_a_candidate() {
     assert_eq!(get(LONE)["target"], true, "{v}");
     assert_eq!(get(LONE)["confirmed"], false, "a lone common line: {v}");
     assert_eq!(hits[0]["session_id"], SESSION);
+}
+
+#[test]
+fn an_edit_in_a_worktree_of_the_same_repository_is_confirmed() {
+    let (tmp, repo) = setup();
+    let home = tmp.path().join("home");
+    let dir = repo.parent().unwrap();
+    // Started in the main checkout, edited in a worktree beside it that is
+    // gone by now.
+    transcript_in(
+        &home,
+        WORKTREE,
+        &repo,
+        &dir.join("repo-wt/retry.rs"),
+        CONTENT,
+    );
+    // Started in an unrelated repository with the same file and lines.
+    let fork = dir.join("unrelated");
+    std::fs::create_dir_all(&fork).unwrap();
+    git(&fork, &["init", "-q"]);
+    std::fs::write(fork.join("a.txt"), "a\n").unwrap();
+    git(&fork, &["add", "-A"]);
+    git(&fork, &["commit", "-q", "-m", "unrelated"]);
+    transcript_in(&home, UNRELATED, &fork, &fork.join("retry.rs"), CONTENT);
+    // Started in this repository, edited the unrelated one beside it.
+    transcript_in(&home, SIBLING, &repo, &fork.join("retry.rs"), CONTENT);
+
+    let out = wend(&home, &repo, &["index"], false);
+    assert!(out.status.success());
+    let out = wend(&home, &repo, &["why", "retry.rs:1", "--json"], false);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let hits = v["hits"].as_array().unwrap();
+    let get = |id: &str| hits.iter().find(|h| h["session_id"] == id).unwrap();
+    assert_eq!(get(WORKTREE)["confirmed"], true, "{v}");
+    assert_eq!(get(UNRELATED)["confirmed"], false, "{v}");
+    assert_eq!(get(SIBLING)["confirmed"], false, "{v}");
 }
 
 /// A server that records each request body and answers `/v1/why` with one
