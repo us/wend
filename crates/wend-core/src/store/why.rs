@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{schema, SearchFilters, Store};
 use crate::error::Result;
@@ -189,7 +189,8 @@ impl Store {
     /// path is the blamed file's repository-relative path (`q.path_hash`)
     /// and it is in the asking repository: inside the checkout root
     /// (`q.root_hash`), or in a session `session_repo(transcript path)` vouches
-    /// for (the server compares fingerprints; locally pass `&|_| false`).
+    /// for (it compares repository fingerprints, and is asked only about
+    /// sessions that edited a file of that path).
     pub fn why(
         &self,
         q: &WhyQuery,
@@ -254,6 +255,19 @@ impl Store {
         Ok(hits.into_iter().map(|(_, h)| h).collect())
     }
 
+    /// The project folder of the session whose transcript is `file_path`.
+    pub fn project_path_of(&self, file_path: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT project_path FROM sessions WHERE file_path=?1 LIMIT 1",
+                params![file_path],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     /// The nearest real user message before the edit (and the previous
     /// substantive one when it is a short go-ahead), and the last assistant
     /// text between it and the edit.
@@ -311,10 +325,11 @@ fn best_edit(
     q: &WhyQuery,
     session_repo: &dyn Fn(&str) -> bool,
 ) -> Option<(i64, WhyHit)> {
-    let session_in_repo = session_repo(&c.file_path);
+    let edits_path = |e: &Edit| q.path_hash.is_some_and(|h| path_qualifies(&e.file, h));
+    let session_in_repo = c.edits.values().any(edits_path) && session_repo(&c.file_path);
     let score = |e: &Edit| {
         let target = e.hashes.contains(&q.target);
-        let qualified = q.path_hash.is_some_and(|h| path_qualifies(&e.file, h))
+        let qualified = edits_path(e)
             && (session_in_repo || q.root_hash.is_some_and(|h| root_contains(&e.file, h)));
         let (before, distance) = match (e.ts, q.commit_time) {
             (Some(t), Some(ct)) => (t <= ct, Some((t - ct).abs())),
