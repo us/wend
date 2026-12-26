@@ -21,7 +21,13 @@ fn release_target() -> Result<(&'static str, &'static str), String> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => Ok(("aarch64-apple-darwin", "tar.gz")),
         ("macos", "x86_64") => Ok(("x86_64-apple-darwin", "tar.gz")),
+        // The static build stays the static build: the other one does not
+        // start on Alpine or an old glibc.
+        ("linux", "x86_64") if cfg!(target_env = "musl") => {
+            Ok(("x86_64-unknown-linux-musl", "tar.gz"))
+        }
         ("linux", "x86_64") => Ok(("x86_64-unknown-linux-gnu", "tar.gz")),
+        ("linux", "aarch64") => Ok(("aarch64-unknown-linux-musl", "tar.gz")),
         ("windows", "x86_64") => Ok(("x86_64-pc-windows-msvc", "zip")),
         (os, arch) => Err(format!(
             "no prebuilt binary for {os}-{arch}; install from source instead: \
@@ -316,11 +322,25 @@ fn output_of(cmd: &mut Command) -> std::io::Result<std::process::Output> {
     }
 }
 
+/// The folder of the running wend is not ours to write, for example after an
+/// install with sudo. The installer picks one that is.
+fn cannot_write(exe: &Path, e: &std::io::Error) -> String {
+    let how = if cfg!(windows) {
+        "irm https://wend.usxperiments.com/install.ps1 | iex"
+    } else {
+        "curl -fsSL https://wend.usxperiments.com/install.sh | sh"
+    };
+    format!(
+        "cannot write next to {}: {e}\nInstall the new version into a folder of yours: {how}",
+        exe.display()
+    )
+}
+
 #[cfg(unix)]
 fn swap_over(fresh: &Path, exe: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let staged = exe.with_extension("new");
-    std::fs::copy(fresh, &staged).map_err(|e| format!("cannot stage the new binary: {e}"))?;
+    std::fs::copy(fresh, &staged).map_err(|e| cannot_write(exe, &e))?;
     std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
         .map_err(|e| format!("cannot chmod the new binary: {e}"))?;
     // One atomic rename: a running process keeps serving from its old image.
@@ -335,7 +355,7 @@ fn swap_over(fresh: &Path, exe: &Path) -> Result<(), String> {
     // Windows locks the running image, so an in-place rename fails. Stage the
     // new binary next to the old one and let the person swap it after exiting.
     let staged = exe.with_extension("new.exe");
-    std::fs::copy(fresh, &staged).map_err(|e| format!("cannot stage the new binary: {e}"))?;
+    std::fs::copy(fresh, &staged).map_err(|e| cannot_write(exe, &e))?;
     match std::fs::rename(&staged, exe) {
         Ok(()) => Ok(()),
         Err(_) => Err(format!(

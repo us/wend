@@ -1,0 +1,156 @@
+//! A new user's first minutes through the real binary, on a scratch home:
+//! nothing asks for `wend index`, and every dead end names the way out.
+
+mod common;
+
+use common::fake_server;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+fn run(home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_wend"))
+        .args(args)
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("WEND_CREDENTIALS", home.join("credentials.json"))
+        .env("WEND_PROJECTS", home.join("projects"))
+        .env("WEND_CODEX_SESSIONS", home.join("codex"))
+        .env("WEND_DB", home.join("index.db"))
+        .env("WEND_OPENCODE_DB", home.join("none.db"))
+        .env_remove("WEND_TOKEN")
+        .env_remove("WEND_SERVER")
+        .output()
+        .unwrap()
+}
+
+fn ok(home: &Path, args: &[&str]) -> String {
+    let out = run(home, args);
+    assert!(out.status.success(), "wend {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn error(home: &Path, args: &[&str]) -> String {
+    let out = run(home, args);
+    assert!(!out.status.success(), "wend {args:?}: {out:?}");
+    String::from_utf8(out.stderr).unwrap()
+}
+
+fn session(home: &Path, id: &str, text: &str) {
+    let dir = home.join("projects/-work-payments");
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = serde_json::json!({
+        "type": "user", "uuid": format!("u-{id}"), "sessionId": id, "cwd": "/work/payments",
+        "timestamp": "2026-06-10T10:00:00.000Z",
+        "message": { "role": "user", "content": text },
+    });
+    std::fs::write(dir.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
+}
+
+const ONE: &str = "11111111-1111-4111-8111-111111111111";
+const TWO: &str = "22222222-2222-4222-8222-222222222222";
+
+#[test]
+fn a_search_needs_no_index_command_and_sees_the_newest_session() {
+    let home = tempfile::tempdir().unwrap();
+    session(home.path(), ONE, "retry the webhook with a backoff");
+    // Quotes are optional.
+    let out = ok(home.path(), &["search", "webhook", "backoff"]);
+    assert!(out.contains(ONE), "{out}");
+    session(home.path(), TWO, "webhook signature is wrong");
+    let out = ok(home.path(), &["search", "signature"]);
+    assert!(out.contains(TWO), "{out}");
+    assert!(ok(home.path(), &["show", "2222"]).contains("signature is wrong"));
+    assert!(ok(home.path(), &["resume", "2222", "--local"]).contains(TWO));
+}
+
+#[test]
+fn wend_alone_lists_the_newest_sessions_and_the_next_commands() {
+    let home = tempfile::tempdir().unwrap();
+    session(home.path(), ONE, "retry the webhook with a backoff");
+    let out = ok(home.path(), &[]);
+    assert!(
+        out.starts_with("1 session on this machine (Claude Code 1)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("retry the webhook with a backoff · payments"),
+        "{out}"
+    );
+    assert!(out.contains("wend resume 11111111"), "{out}");
+}
+
+#[test]
+fn without_sessions_every_reader_says_where_it_looked() {
+    let home = tempfile::tempdir().unwrap();
+    for args in [
+        &[][..],
+        &["search", "x"],
+        &["index"],
+        &["doctor"],
+        &["tree"],
+    ] {
+        let out = ok(home.path(), args);
+        assert!(
+            out.contains("No sessions on this machine yet"),
+            "{args:?}: {out}"
+        );
+        assert!(out.contains(&home.path().join("projects").display().to_string()));
+        assert!(!out.contains("wend index"), "{args:?}: {out}");
+    }
+    assert_eq!(ok(home.path(), &["search", "x", "--json"]).trim(), "[]");
+}
+
+#[test]
+fn cloud_commands_say_where_a_login_comes_from() {
+    let home = tempfile::tempdir().unwrap();
+    for args in [&["devices"][..], &["sync"], &["team", "ls"]] {
+        let err = error(home.path(), args);
+        assert!(err.contains("not logged in"), "{args:?}: {err}");
+        assert!(
+            err.contains("https://wend.usxperiments.com/start"),
+            "{args:?}: {err}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_index_that_cannot_be_updated_still_answers() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    session(home.path(), ONE, "retry the webhook with a backoff");
+    ok(home.path(), &["index"]);
+    // One transcript nobody may read does not hide the others.
+    session(home.path(), TWO, "webhook signature is wrong");
+    let path = home
+        .path()
+        .join(format!("projects/-work-payments/{TWO}.jsonl"));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(ok(home.path(), &["search", "webhook"]).contains(ONE));
+}
+
+#[test]
+fn a_second_machine_logs_in_to_the_server_it_names() {
+    let home = tempfile::tempdir().unwrap();
+    let (server, seen) = fake_server(vec![(
+        "POST /v1/enroll",
+        r#"{"device_id":3,"token":"t","email":"a@example.com"}"#.into(),
+    )]);
+    let out = Command::new(env!("CARGO_BIN_EXE_wend"))
+        .args(["login", "--enroll", "wend_enr_x", "--server", &server])
+        .stdin(Stdio::null())
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("WEND_CREDENTIALS", home.path().join("credentials.json"))
+        .env("WEND_DB", home.path().join("index.db"))
+        .env("WEND_PROJECTS", home.path().join("projects"))
+        .env("WEND_CODEX_SESSIONS", home.path().join("codex"))
+        .env("WEND_OPENCODE_DB", home.path().join("none.db"))
+        .env("WEND_ALLOW_NONINTERACTIVE", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(seen.lock().unwrap()[0].body.contains("wend_enr_x"));
+}

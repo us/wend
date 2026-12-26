@@ -85,9 +85,12 @@ pub fn devices(action: Option<DevicesAction>) -> Result<()> {
             let minted: Minted = client
                 .post_json("/v1/devices/enroll-token", &json!({}))
                 .map_err(unsupported("wend devices add"))?;
+            let server = match client.server.as_str() {
+                crate::cloud::DEFAULT_SERVER => String::new(),
+                other => format!(" --server {}", crate::render::shell_quote(other)),
+            };
             say(&format!(
-                "On the new machine run\n  wend login --server {} --enroll\nand paste this token when it asks (it works once, for 10 minutes):",
-                crate::render::shell_quote(&client.server)
+                "On the new machine run\n  wend login{server} --enroll\nand paste this token when it asks (it works once, for 10 minutes):"
             ));
             say(&minted.token);
         }

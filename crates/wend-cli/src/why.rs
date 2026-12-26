@@ -527,7 +527,7 @@ fn ask(req: &Request, team: Option<&str>, local: bool) -> Result<Answers> {
     let mut all = Vec::new();
     let cloud = !local && cloud::logged_in();
     if team.is_none() {
-        match crate::open_store() {
+        match crate::fresh::open() {
             Ok(store) => {
                 let in_repo = |transcript: &str| {
                     let project = store.project_path_of(transcript).ok().flatten();
@@ -552,7 +552,7 @@ fn ask(req: &Request, team: Option<&str>, local: bool) -> Result<Answers> {
                     });
                 }
             }
-            Err(e) if !cloud => return Err(e.context("run `wend index` first")),
+            Err(e) if !cloud => return Err(e),
             Err(_) => {}
         }
     }

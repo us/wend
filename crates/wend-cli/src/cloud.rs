@@ -47,7 +47,7 @@ pub fn logged_in() -> bool {
 pub(crate) fn credentials() -> Result<Credentials> {
     let path = config::credentials_path()?;
     let raw = std::fs::read_to_string(&path)
-        .map_err(|_| anyhow!("not logged in to wend cloud: run `wend login --enroll <token>`"))?;
+        .map_err(|_| anyhow!("not logged in to wend cloud. An invite link or Settings in the web app gives you the login command; no account yet: {DEFAULT_SERVER}/start"))?;
     serde_json::from_str(&raw).with_context(|| format!("corrupt {}", path.display()))
 }
 
@@ -255,6 +255,9 @@ pub(crate) fn yes_no(prompt: &str) -> bool {
 
 // ---------- login / logout ----------
 
+/// Where `wend login` goes unless `--server` names another one.
+pub(crate) const DEFAULT_SERVER: &str = "https://wend.usxperiments.com";
+
 pub fn login(
     enroll: Option<String>,
     server: Option<String>,
@@ -278,10 +281,7 @@ pub fn login(
     if token.is_empty() {
         bail!("no enrollment token given: pass --enroll <token> or set WEND_ENROLL_TOKEN");
     }
-    let server =
-        check_server(server.as_deref().ok_or_else(|| {
-            anyhow!("pass --server <url> (the wend cloud address you were given)")
-        })?)?;
+    let server = check_server(server.as_deref().unwrap_or(DEFAULT_SERVER))?;
     let device_name = device_name.unwrap_or_else(default_device_name);
     let resp = agent()
         .post(format!("{server}/v1/enroll"))
@@ -338,7 +338,7 @@ pub(crate) fn finish_login(
                     "not logged in: the new device was removed again and your existing login is unchanged"
                 ),
                 _ => println!(
-                    "not logged in, but the new device {} could not be removed: revoke it from the devices page or with `wend devices revoke {}`",
+                    "not logged in, but the new device {} could not be removed: revoke it in Settings in the web app or with `wend devices revoke {}`",
                     e.device_id, e.device_id
                 ),
             }
@@ -537,7 +537,7 @@ pub fn header(client: &Client) -> Result<String> {
     ))
 }
 
-fn human_age(secs: i64) -> String {
+pub(crate) fn human_age(secs: i64) -> String {
     match secs {
         s if s < 90 => "just now".into(),
         s if s < 3600 => format!("{}m ago", s / 60),
