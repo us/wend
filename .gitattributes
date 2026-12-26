@@ -1,0 +1,3 @@
+# The plugin is installed from a git checkout: with CRLF line endings, as git
+# on Windows writes them by default, its hook scripts do not run.
+* text=auto eol=lf
