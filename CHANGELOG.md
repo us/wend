@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/us/wend/compare/v0.3.3...v0.4.0) (2026-12-26)
+
+
+### Features
+
+* index compressed Claude Code transcripts on request ([46e463a](https://github.com/us/wend/commit/46e463a21bfc264265e8f249096d029ec5e46c72))
+
 ## [0.3.3](https://github.com/us/wend/compare/v0.3.2...v0.3.3) (2026-12-26)
 
 
