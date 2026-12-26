@@ -1,163 +1,208 @@
 #!/bin/sh
-# wend installer — downloads the latest release binary for your platform.
-# Usage:
-#   curl -fsSL https://raw.githubusercontent.com/us/wend/main/install.sh | sh
-#   wget -qO- https://raw.githubusercontent.com/us/wend/main/install.sh | sh
+# Installs wend for the current user. Never asks for sudo.
 #
-# Options (environment variables):
-#   WEND_VERSION=v0.1.0           Install a specific version instead of latest
-#   WEND_INSTALL_DIR=~/.local/bin Custom install directory
-#   GITHUB_TOKEN=ghp_...          Avoid GitHub API rate limits
+#   curl -fsSL https://wend.usxperiments.com/install.sh | sh
+#   wget -qO- https://wend.usxperiments.com/install.sh | sh
 #
-# This installs the lean keyword-only build. Semantic (meaning-based) search is
-# an opt-in source build: cargo install --git https://github.com/us/wend \
-#   wend-cli --features semantic
+# Options, as environment variables in front of `sh`:
+#   WEND_VERSION=0.4.0       a version other than the newest
+#   WEND_INSTALL_DIR=DIR     another folder; you put it on your PATH yourself
 
 set -eu
 
+REPO="https://github.com/us/wend"
+
 main() {
-
-REPO="us/wend"
-INSTALL_DIR="${WEND_INSTALL_DIR:-/usr/local/bin}"
-BINARY="${WEND_BINARY:-wend}"
-
-# --- helpers ----------------------------------------------------------------
-
-BOLD="$(tput bold 2>/dev/null || printf '')"
-BLUE="$(tput setaf 4 2>/dev/null || printf '')"
-GREEN="$(tput setaf 2 2>/dev/null || printf '')"
-RED="$(tput setaf 1 2>/dev/null || printf '')"
-RESET="$(tput sgr0 2>/dev/null || printf '')"
-
-info()    { printf '%s==>%s %s\n' "${BLUE}${BOLD}" "${RESET}" "$*"; }
-success() { printf '%s==>%s %s\n' "${GREEN}${BOLD}" "${RESET}" "$*"; }
-err()     { printf '%serror:%s %s\n' "${RED}${BOLD}" "${RESET}" "$*" >&2; exit 1; }
-
-need() { command -v "$1" >/dev/null 2>&1 || err "'$1' is required but not found"; }
-
-download() {
-  if command -v curl >/dev/null 2>&1; then
-    curl --fail --location --silent --show-error \
-         --proto '=https' --tlsv1.2 --output "$2" "$1"
-  elif command -v wget >/dev/null 2>&1; then
-    wget --https-only --quiet --output-document="$2" "$1"
+  if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
+    BOLD="$(printf '\033[1m')"
+    RESET="$(printf '\033[0m')"
   else
-    err "curl or wget is required"
+    BOLD=""
+    RESET=""
   fi
+
+  target
+  folder
+
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "${TMP:?}"' EXIT
+  trap 'exit 130' INT TERM
+
+  case "${WEND_VERSION:-latest}" in
+    latest) BASE="$REPO/releases/latest/download" ;;
+    *) BASE="$REPO/releases/download/v${WEND_VERSION#v}" ;;
+  esac
+  # The release tests point this at a folder of archives.
+  BASE="${WEND_DOWNLOAD_BASE:-$BASE}"
+
+  say "Downloading wend for $TARGET"
+  fetch "$BASE/$ASSET" "$TMP/$ASSET"
+  fetch "$BASE/$ASSET.sha256" "$TMP/$ASSET.sha256"
+  verify
+
+  case "$ASSET" in
+    *.zip)
+      command -v unzip >/dev/null 2>&1 || die "unzip is needed to unpack $ASSET"
+      unzip -oq "$TMP/$ASSET" -d "$TMP"
+      ;;
+    *) tar -xzf "$TMP/$ASSET" -C "$TMP" ;;
+  esac
+  [ -f "$TMP/$EXE" ] || die "$ASSET holds no $EXE"
+  chmod 755 "$TMP/$EXE"
+  VERSION="$("$TMP/$EXE" --version 2>/dev/null)" || die "the downloaded wend does not run on this system"
+
+  mkdir -p "$DIR" 2>/dev/null || die "cannot create $DIR"
+  # Copied next to its place, then renamed: a wend that is running keeps its file.
+  { cp "$TMP/$EXE" "$DIR/.$EXE.new" && mv -f "$DIR/.$EXE.new" "$DIR/$EXE"; } 2>/dev/null ||
+    die "cannot write to $DIR; choose another folder with WEND_INSTALL_DIR"
+
+  say "Installed $VERSION in $(short "$DIR")"
+  finish
 }
 
-# --- detect platform → rust target triple (matches release asset names) -----
+say() { printf '%s\n' "$*"; }
+die() {
+  printf 'error: %s\n' "$*" >&2
+  exit 1
+}
+# A folder as people write it: ~ for the home folder.
+short() {
+  case "$1" in
+    "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
 
-detect_target() {
+# Names as the release assets have them.
+target() {
   OS="$(uname -s)"
   ARCH="$(uname -m)"
-
-  # Rosetta 2: uname reports x86_64 under emulation on Apple Silicon.
-  if [ "$OS" = "Darwin" ] && [ "$ARCH" = "x86_64" ]; then
-    if sysctl -n sysctl.proc_translated 2>/dev/null | grep -q '^1$'; then
-      info "Rosetta 2 detected — installing native arm64 binary"
-      ARCH="arm64"
-    fi
+  # A shell under Rosetta says x86_64 on Apple silicon.
+  if [ "$OS" = Darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
+    ARCH=arm64
   fi
-
-  case "$OS" in
-    Darwin)
-      case "$ARCH" in
-        arm64|aarch64) TARGET="aarch64-apple-darwin" ;;
-        x86_64|amd64)  TARGET="x86_64-apple-darwin"  ;;
-        *) err "Unsupported macOS arch: $ARCH. Try: cargo install --git https://github.com/${REPO} ${BINARY}-cli" ;;
-      esac
-      EXT="tar.gz" ;;
-    Linux)
-      case "$ARCH" in
-        # Ship the static musl build for x64 — works on glibc and musl (Alpine).
-        x86_64|amd64) TARGET="x86_64-unknown-linux-musl" ;;
-        *) err "No prebuilt Linux binary for $ARCH yet. Try: cargo install --git https://github.com/${REPO} ${BINARY}-cli" ;;
-      esac
-      EXT="tar.gz" ;;
-    MINGW*|MSYS*|CYGWIN*)
-      TARGET="x86_64-pc-windows-msvc"; EXT="zip" ;;
-    *)
-      err "Unsupported OS: $OS. Try: cargo install --git https://github.com/${REPO} ${BINARY}-cli" ;;
+  EXE=wend
+  case "$OS/$ARCH" in
+    Darwin/arm64) TARGET=aarch64-apple-darwin ;;
+    Darwin/x86_64) TARGET=x86_64-apple-darwin ;;
+    # Static builds: they run on every distribution.
+    Linux/x86_64 | Linux/amd64) TARGET=x86_64-unknown-linux-musl ;;
+    Linux/aarch64 | Linux/arm64) TARGET=aarch64-unknown-linux-musl ;;
+    MINGW*/* | MSYS*/* | CYGWIN*/*)
+      TARGET=x86_64-pc-windows-msvc
+      EXE=wend.exe
+      ;;
+    *) die "there is no prebuilt wend for $OS on $ARCH. From source: cargo install --git $REPO wend-cli" ;;
   esac
-
-  ASSET="${BINARY}-${TARGET}.${EXT}"
+  case "$TARGET" in
+    *windows*) ASSET="wend-$TARGET.zip" ;;
+    *) ASSET="wend-$TARGET.tar.gz" ;;
+  esac
 }
 
-# --- fetch latest version ---------------------------------------------------
+# Where wend goes: the folder you name, else over the wend you have, else a
+# folder that is on every PATH, else ~/.local/bin.
+folder() {
+  OLD="$(command -v wend 2>/dev/null || true)"
+  case "$OLD" in /*) ;; *) OLD="" ;; esac
+  if [ -n "${WEND_INSTALL_DIR:-}" ]; then
+    DIR="$WEND_INSTALL_DIR"
+    # A quoted "~/bin" reaches us as it is.
+    # shellcheck disable=SC2088
+    case "$DIR" in "~/"*) DIR="$HOME/${DIR#"~/"}" ;; esac
+  elif [ -n "$OLD" ] && [ -w "$(dirname "$OLD")" ]; then
+    DIR="$(dirname "$OLD")"
+  elif [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
+    DIR=/usr/local/bin
+  else
+    DIR="$HOME/.local/bin"
+  fi
+}
 
-get_version() {
-  if [ -n "${WEND_VERSION:-}" ]; then VERSION="$WEND_VERSION"; return; fi
-
-  AUTH=""
-  [ -n "${GITHUB_TOKEN:-}" ] && AUTH="Authorization: token ${GITHUB_TOKEN}"
-  TMPF="$(mktemp)"
-  API="https://api.github.com/repos/${REPO}/releases/latest"
+fetch() {
   if command -v curl >/dev/null 2>&1; then
-    if [ -n "$AUTH" ]; then curl -fsSL -H "$AUTH" "$API" > "$TMPF" 2>/dev/null || true
-    else curl -fsSL "$API" > "$TMPF" 2>/dev/null || true; fi
+    curl -fsSL --retry 2 -o "$2" "$1" && return
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$2" "$1" && return
   else
-    if [ -n "$AUTH" ]; then wget --header="$AUTH" -qO "$TMPF" "$API" 2>/dev/null || true
-    else wget -qO "$TMPF" "$API" 2>/dev/null || true; fi
+    die "curl or wget is needed"
   fi
-
-  if grep -q '"rate limit"' "$TMPF" 2>/dev/null; then
-    rm -f "$TMPF"; err "GitHub API rate limit exceeded. Set GITHUB_TOKEN or use: WEND_VERSION=v0.1.0"
-  fi
-  VERSION=$(grep '"tag_name"' "$TMPF" | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')
-  rm -f "$TMPF"
-  [ -n "$VERSION" ] || err "Could not determine latest version. Use: WEND_VERSION=v0.1.0"
+  die "could not download $1
+Check your connection. A release that is minutes old may still be uploading: try again shortly."
 }
 
-# --- download & install -----------------------------------------------------
-
-install_binary() {
-  URL="https://github.com/${REPO}/releases/download/${VERSION}/${ASSET}"
-  TMPD="$(mktemp -d)"
-  trap 'rm -rf "$TMPD"' EXIT
-
-  if command -v "$BINARY" >/dev/null 2>&1; then
-    info "Upgrading $("$BINARY" --version 2>/dev/null | head -1 || echo current) to ${VERSION}…"
+# The archive must be the one the release lists.
+verify() {
+  # "HASH  FILE" from the unix builds, the hash alone from the Windows one.
+  WANT="$(tr -d '\r' <"$TMP/$ASSET.sha256" | awk 'NR == 1 { print tolower($1) }')"
+  if command -v sha256sum >/dev/null 2>&1; then
+    GOT="$(sha256sum "$TMP/$ASSET")"
+  elif command -v shasum >/dev/null 2>&1; then
+    GOT="$(shasum -a 256 "$TMP/$ASSET")"
   else
-    info "Downloading wend ${VERSION} (${TARGET})…"
+    die "sha256sum or shasum is needed to check the download"
   fi
-  download "$URL" "${TMPD}/${ASSET}"
+  # A leading backslash marks an escaped file name (Git for Windows).
+  GOT="$(printf '%s' "$GOT" | awk 'NR == 1 { sub(/^\\/, "", $1); print tolower($1) }')"
+  [ "${#WANT}" -eq 64 ] && [ "$WANT" = "$GOT" ] ||
+    die "the download does not match its checksum; nothing was installed"
+}
 
-  info "Extracting…"
-  if [ "$EXT" = "zip" ]; then need unzip; unzip -o "${TMPD}/${ASSET}" -d "$TMPD" >/dev/null
-  else tar xzf "${TMPD}/${ASSET}" -C "$TMPD"; fi
-
-  BIN_FILE="$BINARY"; [ "$EXT" = "zip" ] && BIN_FILE="${BINARY}.exe"
-  [ -f "${TMPD}/${BIN_FILE}" ] || err "Archive did not contain '${BIN_FILE}'"
-
-  if [ ! -d "$INSTALL_DIR" ]; then
-    if [ -w "$(dirname "$INSTALL_DIR")" ]; then mkdir -p "$INSTALL_DIR"; else sudo mkdir -p "$INSTALL_DIR"; fi
-  fi
-
-  info "Installing to ${INSTALL_DIR}/${BIN_FILE}…"
-  if [ -w "$INSTALL_DIR" ]; then
-    mv "${TMPD}/${BIN_FILE}" "${INSTALL_DIR}/${BIN_FILE}"; chmod +x "${INSTALL_DIR}/${BIN_FILE}"
-  else
-    sudo mv "${TMPD}/${BIN_FILE}" "${INSTALL_DIR}/${BIN_FILE}"; sudo chmod +x "${INSTALL_DIR}/${BIN_FILE}"
-  fi
-
-  # No Gatekeeper quarantine bit is set on curl-downloaded files, but clear it
-  # defensively on macOS just in case the user pre-fetched via a browser.
-  [ "$(uname -s)" = "Darwin" ] && xattr -d com.apple.quarantine "${INSTALL_DIR}/${BIN_FILE}" 2>/dev/null || true
-
-  success "wend ${VERSION} installed to ${INSTALL_DIR}/${BIN_FILE}"
-  printf '\n  Run:  %s --help\n  Then: %s index && %s doctor\n\n' "$BINARY" "$BINARY" "$BINARY"
-
+# The one next command, and what it takes for the shell to find it.
+finish() {
   case ":$PATH:" in
-    *":${INSTALL_DIR}:"*) ;;
-    *) printf '  Note: %s is not in your PATH. Add it with:\n    export PATH="%s:$PATH"\n\n' "$INSTALL_DIR" "$INSTALL_DIR" ;;
+    *":$DIR:"*)
+      NOW="$(command -v wend 2>/dev/null || true)"
+      if [ -n "$NOW" ] && [ "$NOW" != "$DIR/wend" ] && [ "${NOW%.exe}" != "$DIR/wend" ]; then
+        say "Another wend comes first on your PATH: $NOW. Remove that one to use this one."
+      fi
+      say ""
+      say "Next: ${BOLD}wend${RESET}"
+      return
+      ;;
   esac
+  LINE="export PATH=\"$DIR:\$PATH\""
+  if [ -n "${WEND_INSTALL_DIR:-}" ]; then
+    say ""
+    say "$DIR is not on your PATH. Add it: $LINE"
+    return
+  fi
+  # shellcheck disable=SC2016
+  LINE='export PATH="$HOME/.local/bin:$PATH"'
+  ADD="$LINE"
+  case "$(basename "${SHELL:-sh}")" in
+    zsh) PROFILE="${ZDOTDIR:-$HOME}/.zshrc" ;;
+    bash)
+      PROFILE="$HOME/.bashrc"
+      # Terminals on macOS open login shells, which read the first of these only:
+      # a new .bash_profile would switch off a .profile that exists.
+      if [ "$OS" = Darwin ]; then
+        PROFILE="$HOME/.bash_profile"
+        for f in .profile .bash_login .bash_profile; do
+          [ -f "$HOME/$f" ] && PROFILE="$HOME/$f"
+        done
+      fi
+      ;;
+    fish)
+      PROFILE="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/wend.fish"
+      # shellcheck disable=SC2016
+      ADD='fish_add_path "$HOME/.local/bin"'
+      LINE="$ADD"
+      ;;
+    *) PROFILE="$HOME/.profile" ;;
+  esac
+  say ""
+  if grep -qsF "$ADD" "$PROFILE" ||
+    { mkdir -p "$(dirname "$PROFILE")" && printf '\n%s\n' "$ADD" >>"$PROFILE"; } 2>/dev/null; then
+    say "New terminals find wend: $(short "$PROFILE") puts $(short "$DIR") on your PATH."
+    say "Next, in this one:"
+  else
+    say "$(short "$DIR") is not on your PATH, and $(short "$PROFILE") could not be changed."
+    say "Add this line to it, and run it here:"
+  fi
+  say ""
+  say "  ${BOLD}$LINE${RESET}"
+  say "  ${BOLD}wend${RESET}"
 }
 
-detect_target
-get_version
-install_binary
-
-}
-
-main "$@"
+main
