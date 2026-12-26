@@ -64,7 +64,7 @@ fn text(out: &Output) -> (String, String) {
 /// Two sessions; the first prompt of `ID`, so its title too, holds a secret.
 fn home() -> (tempfile::TempDir, PathBuf) {
     let home = tempfile::tempdir().unwrap();
-    let dir = home.path().join("projects/-p");
+    let dir = home.path().join("projects").join("-p");
     std::fs::create_dir_all(&dir).unwrap();
     let line = |role: &str, text: &str, n: u8| {
         format!(
