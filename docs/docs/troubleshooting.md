@@ -24,6 +24,8 @@ Before the first `wend index` it says the index is not built. If a directory is 
 
 **A session you know exists is missing.** Check `wend doctor` for the directories, run `wend index`, try fewer words (titles need every term, message text only some), or use `--live` to rule out a stale index. More in the [FAQ](#faq).
 
+**You compressed old transcripts.** `wend index` leaves `.jsonl.gz` files out and prints how many there are. `wend index --incremental --include-compressed` adds them; expect the index to grow by about three times their compressed size. The files are only read. To resume such a session, unpack it first with `gunzip -k`.
+
 **`--semantic` only gives keyword results.** Your build has no semantic support. The prebuilt binaries are keyword-only; see [Search](#search) for building with `--features semantic`. `wend recall` needs the same build and stops with an error otherwise.
 
 ## Resuming

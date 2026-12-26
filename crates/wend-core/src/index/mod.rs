@@ -56,6 +56,18 @@ pub struct IndexStats {
     pub indexed: usize,
     pub skipped_unchanged: usize,
     pub parse_skipped_lines: usize,
+    /// Files that could not be read to their end; the index keeps what it had.
+    pub unreadable: usize,
+}
+
+impl std::ops::AddAssign for IndexStats {
+    fn add_assign(&mut self, o: Self) {
+        self.files_seen += o.files_seen;
+        self.indexed += o.indexed;
+        self.skipped_unchanged += o.skipped_unchanged;
+        self.parse_skipped_lines += o.parse_skipped_lines;
+        self.unreadable += o.unreadable;
+    }
 }
 
 /// Assemble a parsed file into a persistable session.
@@ -173,9 +185,15 @@ fn typed_title(m: &MessageRecord) -> Option<String> {
     (!t.is_empty() && !t.starts_with('<') && !t.starts_with("[Request interrupted")).then_some(t)
 }
 
-/// A Claude Code transcript's session id: its file stem.
+/// A Claude Code transcript's session id: the file name without `.jsonl` /
+/// `.jsonl.gz`.
 fn claude_session_id(path: &Path) -> String {
-    path.file_stem()
+    let plain = match path.extension() {
+        Some(e) if e == "gz" => path.with_extension(""),
+        _ => path.to_path_buf(),
+    };
+    plain
+        .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
@@ -209,6 +227,23 @@ pub fn session_id_of(source: &str, file_path: &str, text: &str) -> String {
 /// Discover top-level session files: `projects_dir/<encoded>/<session>.jsonl`.
 /// Single-level only: files under `<session>/subagents` etc. are NOT included.
 pub fn discover_top_level(projects_dir: &Path) -> Result<Vec<PathBuf>> {
+    top_level(projects_dir, |p| {
+        p.extension().is_some_and(|e| e == "jsonl")
+    })
+}
+
+/// The top-level session files that exist only compressed (`.jsonl.gz`).
+pub fn discover_compressed(projects_dir: &Path) -> Result<Vec<PathBuf>> {
+    top_level(projects_dir, only_compressed)
+}
+
+/// `x.jsonl.gz` with no `x.jsonl` next to it, so one session is never listed
+/// twice.
+fn only_compressed(p: &Path) -> bool {
+    p.to_string_lossy().ends_with(".jsonl.gz") && !p.with_extension("").exists()
+}
+
+fn top_level(projects_dir: &Path, wanted: impl Fn(&Path) -> bool) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let entries = match std::fs::read_dir(projects_dir) {
         Ok(e) => e,
@@ -224,7 +259,7 @@ pub fn discover_top_level(projects_dir: &Path) -> Result<Vec<PathBuf>> {
         };
         for f in files.flatten() {
             let fp = f.path();
-            if fp.is_file() && fp.extension().map(|e| e == "jsonl").unwrap_or(false) {
+            if fp.is_file() && wanted(&fp) {
                 out.push(fp);
             }
         }
@@ -234,10 +269,11 @@ pub fn discover_top_level(projects_dir: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// Subagent transcripts: `projects_dir/<encoded>/<session>/subagents/**/agent-*.jsonl`.
-/// Returns the files and how many compressed (`.jsonl.gz`) ones were skipped.
-pub fn discover_subagents(projects_dir: &Path) -> Result<(Vec<PathBuf>, usize)> {
+/// Returns the plain files and the ones that exist only compressed
+/// (`.jsonl.gz`).
+pub fn discover_subagents(projects_dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     let mut out = Vec::new();
-    let mut gz = 0;
+    let mut gz = Vec::new();
     let mut stack: Vec<PathBuf> = Vec::new();
     for project in std::fs::read_dir(projects_dir)
         .into_iter()
@@ -267,13 +303,14 @@ pub fn discover_subagents(projects_dir: &Path) -> Result<(Vec<PathBuf>, usize)> 
             } else if kind.is_file() && name.starts_with("agent-") {
                 if name.ends_with(".jsonl") {
                     out.push(path);
-                } else if name.ends_with(".jsonl.gz") {
-                    gz += 1;
+                } else if only_compressed(&path) {
+                    gz.push(path);
                 }
             }
         }
     }
     out.sort();
+    gz.sort();
     Ok((out, gz))
 }
 
@@ -327,24 +364,33 @@ pub fn index_files(
     let mut worklist = worklist.into_iter().peekable();
     while worklist.peek().is_some() {
         let chunk: Vec<_> = worklist.by_ref().take(64).collect();
-        let assembled: Vec<Result<(AssembledSession, usize)>> = chunk
+        let assembled: Vec<Result<Option<(AssembledSession, usize)>>> = chunk
             .into_par_iter()
             .map(|(path, file_path, stat)| {
                 let parsed = parse_file(&path)?;
+                // The index may hold the whole session from before the file
+                // was compressed: a part of it must not replace that.
+                if parsed.cut_off {
+                    tracing::warn!(file = %file_path, "cannot read to the end, not indexed");
+                    return Ok(None);
+                }
                 let skipped = parsed.skipped_count();
                 let session_id = claude_session_id(&path);
                 let fallback_name = path
                     .parent()
                     .and_then(|p| p.file_name())
                     .map(|s| s.to_string_lossy().into_owned());
-                Ok((
+                Ok(Some((
                     assemble(parsed, file_path, session_id, stat, fallback_name),
                     skipped,
-                ))
+                )))
             })
             .collect();
         for result in assembled {
-            let (session, skipped) = result?;
+            let Some((session, skipped)) = result? else {
+                stats.unreadable += 1;
+                continue;
+            };
             stats.parse_skipped_lines += skipped;
             store.replace_session(&session)?;
             stats.indexed += 1;
@@ -366,10 +412,7 @@ pub fn index_all_sources(
         index_codex(store, sources.codex, incremental)?,
         index_opencode(store, sources.opencode_db, incremental)?,
     ] {
-        total.files_seen += stats.files_seen;
-        total.indexed += stats.indexed;
-        total.skipped_unchanged += stats.skipped_unchanged;
-        total.parse_skipped_lines += stats.parse_skipped_lines;
+        total += stats;
     }
     Ok(total)
 }
@@ -636,6 +679,7 @@ mod subagent_tests {
             "rollout-x"
         );
         assert_eq!(session_id_of("claude", "/p/-w/abc.jsonl", ""), "abc");
+        assert_eq!(session_id_of("claude", "/p/-w/abc.jsonl.gz", ""), "abc");
         assert_eq!(session_id_of("opencode", "opencode:ses_1", ""), "ses_1");
     }
 
@@ -681,7 +725,7 @@ mod subagent_tests {
     }
 
     #[test]
-    fn finds_nested_subagents_and_counts_compressed_ones() {
+    fn finds_nested_subagents_and_lists_compressed_ones() {
         let dir = tempfile::tempdir().unwrap();
         let sub = dir
             .path()
@@ -692,6 +736,8 @@ mod subagent_tests {
         std::fs::write(sub.join("agent-a1.jsonl"), "{}\n").unwrap();
         std::fs::write(sub.join("agent-a1.meta.json"), "{}").unwrap();
         std::fs::write(sub.join("agent-a2.jsonl.gz"), "x").unwrap();
+        // Compressed next to its plain file: the same transcript.
+        std::fs::write(sub.join("agent-a1.jsonl.gz"), "x").unwrap();
         std::fs::write(
             sub.join("workflows").join("wf_1").join("agent-a3.jsonl"),
             "{}\n",
@@ -708,7 +754,7 @@ mod subagent_tests {
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec!["agent-a1.jsonl", "agent-a3.jsonl"]);
-        assert_eq!(gz, 1);
+        assert_eq!(gz, vec![sub.join("agent-a2.jsonl.gz")]);
         assert!(discover_top_level(dir.path()).unwrap().is_empty());
     }
 }

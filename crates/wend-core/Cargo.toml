@@ -26,6 +26,8 @@ base64 = "0.22"
 sha2 = "0.10"
 # Codex compresses older rollouts to `.jsonl.zst`.
 zstd = "0.13"
+# Some people gzip their old Claude Code transcripts (`.jsonl.gz`).
+flate2 = "1"
 
 # Optional: local semantic search via fastembed (ONNX Runtime). Opt-in because
 # it's heavy (model download, larger binary) and the keyword core needs none of it.

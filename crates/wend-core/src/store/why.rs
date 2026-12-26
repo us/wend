@@ -95,12 +95,12 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         let mut marked = 0;
         for (pk, path) in sessions {
-            let Ok(file) = std::fs::File::open(&path) else {
+            let Ok(file) = crate::parser::open_transcript(std::path::Path::new(&path)) else {
                 continue;
             };
             // The parser's own numbering: 1-based physical lines.
             let mut flagged: Vec<i64> = Vec::new();
-            for (i, line) in std::io::BufRead::lines(std::io::BufReader::new(file)).enumerate() {
+            for (i, line) in std::io::BufRead::lines(file).enumerate() {
                 let line = match line {
                     Ok(l) => l,
                     // As the parser: only a bad UTF-8 line is consumed; any
