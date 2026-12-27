@@ -331,7 +331,14 @@ pub(crate) fn enroll(
         .header("x-wend-machine", machine_id()?)
         .send_json(serde_json::json!({ "token": token, "device_name": device_name }))
         .map_err(|e| anyhow!("wend cloud unreachable ({server}): {e}"))?;
-    let enrolled: Enrolled = json_or_error(resp)?;
+    let enrolled: Enrolled =
+        json_or_error(resp).map_err(|e| match e.downcast_ref::<ServerError>() {
+            // It carries no login yet, so a 401 is about the invite.
+            Some(se) if se.status == 401 => {
+                anyhow!("this invite was used already, is too old or is mistyped; ask for a new one, or make one in Settings on {server}")
+            }
+            _ => e,
+        })?;
     // At a terminal, the account is confirmed before anything is written.
     let ask = |email: &str| -> bool {
         yes_no(&format!(

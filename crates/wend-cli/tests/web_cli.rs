@@ -54,6 +54,27 @@ fn err(o: &Output) -> String {
 }
 
 #[test]
+fn a_used_or_old_invite_is_said_to_be_one() {
+    let (_t, home) = home();
+    let (server, _) = fake_server(vec![(
+        "POST /v1/enroll",
+        r#"401 {"error":"unauthorized"}"#.into(),
+    )]);
+    let o = wend(
+        &home,
+        &["login", "--enroll", "tok", "--server", &server],
+        &[],
+    );
+    assert!(!o.status.success());
+    assert!(
+        err(&o).contains("this invite was used already"),
+        "{}",
+        err(&o)
+    );
+    assert!(!home.join(".wend/credentials.json").exists());
+}
+
+#[test]
 fn login_names_the_account_and_an_older_server_gets_todays_output() {
     let (_t, home) = home();
     let (server, _) = fake_server(vec![(

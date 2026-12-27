@@ -60,6 +60,8 @@ wend update
 
 **`not logged in to wend cloud`.** Open your invite link, or **Settings** in the web app, for the command that connects this machine, or run `wend setup`. See [wend cloud: getting started](#cloud-getting-started).
 
+**`this invite was used already, is too old or is mistyped`.** An invite connects one machine, once, and stops working after a while. Ask the person who invited you for a new one, or on a connected machine open **Settings** in the web app and add a machine there.
+
 **`not authorized (token revoked or invalid)`.** This device's token was revoked, for example from another device or because you logged out. Log in again with a new enrollment token.
 
 **`wend login changes what you share; run it yourself in a terminal`.** The command only runs from a terminal you are typing in. Run it there, or set `WEND_ALLOW_NONINTERACTIVE=1` for that one command if you are scripting it on purpose.
