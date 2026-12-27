@@ -5,10 +5,9 @@
 
 mod common;
 
-use common::{fake_server, Seen};
+use common::{fake_server, script, Seen};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -16,11 +15,6 @@ struct World {
     tmp: tempfile::TempDir,
     server: String,
     seen: Arc<Mutex<Vec<Seen>>>,
-}
-
-fn script(path: &Path, text: &str) {
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// Homes `here` and `there` with one Codex session each, and an `ssh` that
