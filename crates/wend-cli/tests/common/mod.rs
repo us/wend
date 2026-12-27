@@ -74,3 +74,17 @@ pub fn fake_server(replies: Vec<(&'static str, String)>) -> (String, Arc<Mutex<V
     });
     (url, seen)
 }
+
+/// Writes a program for a test to run. Another process writes it: a file this
+/// one has open for writing is passed to whatever the tests beside it start
+/// at that moment, and Linux does not run a file that is being written.
+#[cfg(unix)]
+pub fn script(path: &std::path::Path, text: &str) {
+    let done = std::process::Command::new("/bin/sh")
+        .args(["-c", "printf %s \"$1\" >\"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .arg(text)
+        .status()
+        .unwrap();
+    assert!(done.success(), "{}", path.display());
+}

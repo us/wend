@@ -1,6 +1,8 @@
 //! Commands that widen what is shared refuse to run without a person at a
 //! terminal, and the plugin only pre-approves read-only wend commands.
 
+mod common;
+
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -284,7 +286,6 @@ fn an_agents_shell_may_not_answer_for_the_person() {
 #[cfg(unix)]
 #[test]
 fn a_missing_or_old_wend_is_said_to_the_person() {
-    use std::os::unix::fs::PermissionsExt;
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/hooks/share.sh");
     let bin = tempfile::tempdir().unwrap();
     let run = || {
@@ -300,7 +301,6 @@ fn a_missing_or_old_wend_is_said_to_the_person() {
     };
     assert!(run().contains("not installed"));
     let old = bin.path().join("wend");
-    std::fs::write(&old, "#!/bin/sh\nexit 2\n").unwrap();
-    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::script(&old, "#!/bin/sh\nexit 2\n");
     assert!(run().contains("wend update"));
 }

@@ -1,7 +1,8 @@
 //! `wend setup` on a scratch home with a stand-in `claude` on PATH.
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
+mod common;
+
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -12,13 +13,12 @@ fn home(list: &str, marketplace_add: &str) -> tempfile::TempDir {
     std::fs::create_dir(&bin).unwrap();
     std::fs::create_dir(home.path().join(".codex")).unwrap();
     let log = home.path().join("log");
-    let script = format!(
+    let text = format!(
         "#!/bin/sh\necho \"$*\" >>'{}'\ncase \"$*\" in\n  'plugin list') echo '{list}' ;;\n  'plugin marketplace add us/wend') {marketplace_add} ;;\nesac\n",
         log.display()
     );
     let claude = bin.join("claude");
-    std::fs::write(&claude, script).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::script(&claude, &text);
     home
 }
 
