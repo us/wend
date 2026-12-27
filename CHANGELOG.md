@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/us/wend/compare/v0.6.0...v0.7.0) (2026-12-27)
+
+
+### Features
+
+* set up the cloud and your SSH machines in one step ([b4d27e2](https://github.com/us/wend/commit/b4d27e269c344c209249c148657a083418b7035b))
+
 ## [0.6.0](https://github.com/us/wend/compare/v0.5.0...v0.6.0) (2026-12-26)
 
 
