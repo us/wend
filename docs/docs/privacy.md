@@ -18,7 +18,8 @@ That is not the same as never touching the network. The default build includes `
 | `wend search` while logged in | The query and the filters you gave, to the cloud server. | By default when logged in. `--local`, `--live` and `--semantic` keep it on this machine. |
 | `wend show` and `wend resume` while logged in | The session id and the request, to the cloud server. `resume` may download a transcript. | When the session is not on this machine, or with `--cloud` or `--team`. `--local` keeps it on this machine. |
 | `wend why` while logged in | Hashes of lines, not code. Details below. | Unless you pass `--local`. |
-| `wend login`, `logout`, `sync`, `offload`, `share` and `team` commands | Your login, scrubbed transcripts, and sharing choices, to the cloud server. `logout` asks it to end this machine's login. | Only when you use them. Each source is uploaded only after you confirm it. |
+| `wend login`, `logout`, `sync`, `offload`, `share` and `team` commands | Your login, scrubbed transcripts, and sharing choices, to the cloud server. `logout` asks it to end this machine's login. | Only when you use them. Each source is uploaded only after you confirm it, in `wend sync` or, all at once, in `wend setup`. |
+| `wend setup` | To GitHub, a request for the Claude Code plugin. When you connect: your invite and this machine's name, to the cloud server. On machines you pick: the installer and a one-time token, through your own `ssh`. When you type `yes` to the upload: scrubbed transcripts of every agent, from this machine and the ones you picked. | Each part only after you say yes. Reading your SSH config contacts nothing. |
 | `wend web` and `wend devices` | A request for a sign-in link, a device list, a new-machine token or a revocation, to the cloud server. No transcript text. | Only when you run them, while logged in. |
 
 ## A cloud search sends your query
@@ -92,4 +93,4 @@ So treat the dry run as a check you read, not a guarantee you rely on. If a sess
 
 ## Commands that cannot be driven by an agent
 
-`login`, `share`, `offload`, `web`, `devices add` and `devices revoke`, the `team` commands that change membership, forking a teammate's session and a first `sync --yes` only run from a terminal, so an agent that runs with pre-approved permissions cannot be talked into them. `/wend:share` in Claude Code is answered only when you type it yourself, not in `claude -p`. An agent with unrestricted shell access can still do anything you can, so this is a seat belt, not a lock.
+`login`, `share`, `offload`, `web`, `devices add` and `devices revoke`, the `team` commands that change membership, forking a teammate's session, a first `sync --yes`, and every step of `wend setup` past your agents only run from a terminal, so an agent that runs with pre-approved permissions cannot be talked into them. `/wend:share` in Claude Code is answered only when you type it yourself, not in `claude -p`. An agent with unrestricted shell access can still do anything you can, so this is a seat belt, not a lock.

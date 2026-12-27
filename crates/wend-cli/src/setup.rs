@@ -1,7 +1,8 @@
-//! `wend setup`: wend inside the agents on this machine. Claude Code gets
-//! the plugin through its own plugin commands; Codex and opencode read skills
-//! from `~/.agents/skills`. The installer runs this too. Nothing is added to
-//! anyone's agent without a yes.
+//! `wend setup`, which the installer runs too: wend inside the agents on this
+//! machine, then the wend cloud login, then the person's other machines
+//! (`machines.rs`), then the first upload. Claude Code gets the plugin through
+//! its own plugin commands; Codex and opencode read skills from
+//! `~/.agents/skills`. Nothing is added, connected or uploaded without a yes.
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -9,6 +10,9 @@ use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 use wend_core::config;
+
+use crate::cloud::{self, Client};
+use crate::machines;
 
 const PLUGIN: &str = "wend@wend";
 
@@ -25,7 +29,7 @@ const SKILLS: [(&str, &str); 2] = [
 ];
 
 /// `name` on PATH. On Windows npm installs agents as `.cmd` files.
-fn on_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn on_path(name: &str) -> Option<PathBuf> {
     let names: Vec<String> = if cfg!(windows) {
         vec![format!("{name}.exe"), format!("{name}.cmd")]
     } else {
@@ -104,7 +108,97 @@ fn ask() -> bool {
         )
 }
 
+/// `yes` answers for the agents only. The rest is asked, so it needs a person.
 pub fn setup(yes: bool) -> Result<()> {
+    // Read once and taken out: the agents' own commands have no use for it.
+    let invite = std::env::var("WEND_ENROLL_TOKEN").unwrap_or_default();
+    std::env::remove_var("WEND_ENROLL_TOKEN");
+    let agents = agents(yes);
+    if crate::require_terminal("wend setup").is_ok() {
+        cloud(&invite)?;
+    }
+    agents
+}
+
+/// The login, the other machines, and one question for the uploads of all.
+fn cloud(invite: &str) -> Result<()> {
+    let new = !cloud::logged_in();
+    if new {
+        connect(invite);
+        if !cloud::logged_in() {
+            return Ok(());
+        }
+    } else if !invite.is_empty() {
+        println!("\nThis machine is connected already, so your invite was not used.");
+        println!("To move it to another account, run `wend logout` and then `wend setup`.");
+    }
+    let home = crate::team::home_folder().context("no home folder")?;
+    let ssh = on_path("ssh");
+    let found = ssh
+        .as_deref()
+        .map_or_else(Vec::new, |ssh| machines::list(Path::new(&home), ssh));
+    let picked = if found.is_empty() {
+        Vec::new()
+    } else {
+        machines::pick(found)
+    };
+    if !new && picked.is_empty() {
+        return Ok(());
+    }
+
+    let mut from: Vec<String> = picked
+        .iter()
+        .map(|m| crate::render::safe(&m.name))
+        .collect();
+    if new {
+        from.insert(0, "this machine".into());
+    }
+    println!("\nUpload the Claude Code, Codex and opencode sessions now?");
+    println!("From: {}", from.join(", "));
+    println!("Known secrets are removed on each machine first. The Claude Code plugin then");
+    println!("uploads new sessions as they end.");
+    println!("Later works too: `wend sync --dry-run` shows what would go, `wend sync` uploads.");
+    let upload = cloud::ask("Type yes to upload, Enter for later: ") == "yes";
+
+    let set_up = match ssh.filter(|_| !picked.is_empty()) {
+        Some(ssh) => machines::set_up(&ssh, &Client::load()?, &picked, upload),
+        None => Ok(()),
+    };
+    if upload && new {
+        println!("\nThis machine: uploading...");
+        crate::sync::sync(false, true, false)?;
+    }
+    set_up
+}
+
+/// Asks for an invite until one works or the person skips it.
+fn connect(invite: &str) {
+    println!("\nwend cloud searches the sessions of all your machines and your team.");
+    let mut given = invite.trim().to_string();
+    loop {
+        if given.is_empty() {
+            given = cloud::ask("Paste your invite to connect this machine, Enter to skip: ");
+            if given.is_empty() {
+                println!("Not connected. `wend setup` asks again.");
+                return;
+            }
+        }
+        // An invite link carries the token after the #.
+        let token = given.rsplit('#').next().unwrap_or_default();
+        let server = std::env::var("WEND_ENROLL_SERVER").ok();
+        match cloud::enroll(token, server.as_deref(), None) {
+            Ok(_) => return,
+            Err(e) => println!(
+                "That did not work: {}",
+                crate::render::safe(&format!("{e:#}"))
+            ),
+        }
+        given.clear();
+    }
+}
+
+/// wend inside Claude Code, Codex and opencode, as far as they are here.
+pub(crate) fn agents(yes: bool) -> Result<()> {
     let home = crate::team::home_folder().context("no home folder")?;
     let home = Path::new(&home);
     let claude_bin = on_path("claude");

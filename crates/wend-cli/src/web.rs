@@ -51,6 +51,26 @@ fn device_line(d: &Device) -> String {
     )
 }
 
+/// A one-time token that puts another machine on this account.
+pub(crate) fn mint(client: &Client, cmd: &str) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Minted {
+        token: String,
+    }
+    let minted: Minted = client
+        .post_json("/v1/devices/enroll-token", &json!({}))
+        .map_err(unsupported(cmd))?;
+    Ok(minted.token)
+}
+
+/// The ids of the machines on this account.
+pub(crate) fn device_ids(client: &Client, cmd: &str) -> Result<Vec<i64>> {
+    let list: List = client
+        .get_json("/v1/devices", &[])
+        .map_err(unsupported(cmd))?;
+    Ok(list.devices.iter().map(|d| d.id).collect())
+}
+
 pub fn devices(action: Option<DevicesAction>) -> Result<()> {
     let client = Client::load()?;
     match action {
@@ -66,13 +86,7 @@ pub fn devices(action: Option<DevicesAction>) -> Result<()> {
             }
         }
         Some(DevicesAction::Add) => {
-            #[derive(Deserialize)]
-            struct Minted {
-                token: String,
-            }
-            let minted: Minted = client
-                .post_json("/v1/devices/enroll-token", &json!({}))
-                .map_err(unsupported("wend devices add"))?;
+            let token = mint(&client, "wend devices add")?;
             let server = match client.server.as_str() {
                 crate::cloud::DEFAULT_SERVER => String::new(),
                 other => format!(" --server {}", crate::render::shell_quote(other)),
@@ -80,7 +94,7 @@ pub fn devices(action: Option<DevicesAction>) -> Result<()> {
             say(&format!(
                 "On the new machine run\n  wend login{server} --enroll\nand paste this token when it asks (it works once, for 10 minutes):"
             ));
-            say(&minted.token);
+            say(&token);
         }
         Some(DevicesAction::Revoke { id }) => {
             if client.device_id == Some(id) {

@@ -47,7 +47,7 @@ pub fn logged_in() -> bool {
 pub(crate) fn credentials() -> Result<Credentials> {
     let path = config::credentials_path()?;
     let raw = std::fs::read_to_string(&path)
-        .map_err(|_| anyhow!("not logged in to wend cloud. An invite link or Settings in the web app gives you the login command; no account yet: {DEFAULT_SERVER}/start"))?;
+        .map_err(|_| anyhow!("not logged in to wend cloud. Run `wend setup` with your invite; no account yet: {DEFAULT_SERVER}/start"))?;
     serde_json::from_str(&raw).with_context(|| format!("corrupt {}", path.display()))
 }
 
@@ -271,11 +271,16 @@ pub(crate) fn unsupported(cmd: &str) -> impl Fn(anyhow::Error) -> anyhow::Error 
 
 /// Ask on stderr; only `y` or `yes` is a yes, anything else (Enter too) is no.
 pub(crate) fn yes_no(prompt: &str) -> bool {
+    matches!(ask(prompt).to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// One line from the person, asked on stderr. Empty when there is nobody.
+pub(crate) fn ask(prompt: &str) -> String {
     eprint!("{prompt}");
     std::io::stderr().flush().ok();
-    let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer).is_ok()
-        && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).ok();
+    line.trim().to_string()
 }
 
 // ---------- login / logout ----------
@@ -284,11 +289,11 @@ pub(crate) fn yes_no(prompt: &str) -> bool {
 pub(crate) const DEFAULT_SERVER: &str = "https://wend.usxperiments.com";
 
 pub fn login(
-    enroll: Option<String>,
+    token: Option<String>,
     server: Option<String>,
     device_name: Option<String>,
 ) -> Result<()> {
-    let token = match enroll.filter(|t| !t.is_empty()) {
+    let token = match token.filter(|t| !t.is_empty()) {
         Some(t) => t,
         None => match std::env::var("WEND_ENROLL_TOKEN") {
             Ok(t) if !t.is_empty() => t,
@@ -306,7 +311,20 @@ pub fn login(
     if token.is_empty() {
         bail!("no enrollment token given: pass --enroll <token> or set WEND_ENROLL_TOKEN");
     }
-    let server = check_server(server.as_deref().unwrap_or(DEFAULT_SERVER))?;
+    if enroll(&token, server.as_deref(), device_name)? {
+        println!("next: `wend sync --dry-run` to see what would be uploaded");
+    }
+    Ok(())
+}
+
+/// Turn a one-time token into this machine's login. False when the person
+/// said no to the account.
+pub(crate) fn enroll(
+    token: &str,
+    server: Option<&str>,
+    device_name: Option<String>,
+) -> Result<bool> {
+    let server = check_server(server.unwrap_or(DEFAULT_SERVER))?;
     let device_name = device_name.unwrap_or_else(default_device_name);
     let resp = agent()
         .post(format!("{server}/v1/enroll"))
@@ -349,7 +367,7 @@ pub(crate) fn finish_login(
     e: Enrolled,
     path: &Path,
     confirm: Option<&dyn Fn(&str) -> bool>,
-) -> Result<()> {
+) -> Result<bool> {
     let email = e.email.as_deref().map(crate::render::safe);
     if let (Some(email), Some(confirm)) = (&email, confirm) {
         if !confirm(email) {
@@ -367,7 +385,7 @@ pub(crate) fn finish_login(
                     e.device_id, e.device_id
                 ),
             }
-            return Ok(());
+            return Ok(false);
         }
     }
     write_private(
@@ -389,8 +407,7 @@ pub(crate) fn finish_login(
             e.device_id
         ),
     }
-    println!("next: `wend sync --dry-run` to see what would be uploaded");
-    Ok(())
+    Ok(true)
 }
 
 fn default_device_name() -> String {

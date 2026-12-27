@@ -62,8 +62,8 @@
         Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
 
-    # Asks whether Claude Code, Codex and opencode get wend too. Only with a
-    # person at the terminal: a script never changes anyone's agents.
+    # `wend setup` asks about the agents, wend cloud and other machines. Only
+    # with a person at the terminal: a script never changes any of it.
     if (-not ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected)) {
         # A wend before 0.6.0 has no setup; its complaint ends up in the catch.
         try {

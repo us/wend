@@ -6,9 +6,39 @@ Nothing here is needed to use wend. If you never log in, every local feature wor
 
 ## Get an account
 
-[Ask for access](https://wend.usxperiments.com/access). You get an invite link; open it and it shows the two commands for your machine: the installer, and the login with your one-time token filled in.
+[Ask for access](https://wend.usxperiments.com/access). You get an invite link; open it and it shows one command with your invite in it. Run it on the machine you sit at:
+
+```bash
+curl -fsSL https://wend.usxperiments.com/install.sh | WEND_ENROLL_TOKEN=YOUR_INVITE sh
+```
+
+It installs wend, offers to add it to your agents, connects this machine, and then asks about your other machines. With wend installed already, `wend setup` does the same and asks for the invite.
+
+## Set up your other machines
+
+Once this machine is connected, `wend setup` lists the machines in your SSH config:
+
+```text
+Your other machines, from ~/.ssh/config:
+   1  web      deploy@web.example.com
+   2  gpu-box  you@gpu.example.com
+wend can install itself there, add itself to their agents and connect them.
+Which ones? Numbers, names or all, Enter for none: 1 2
+```
+
+Nothing is contacted before you pick it. On each machine you pick, wend is installed, added to the agents there and connected to your account. Each gets a line that says whether it worked, and one that fails does not stop the others.
+
+- It uses your own `ssh`, with your config and keys. A password or passphrase goes to `ssh`, never to wend.
+- The one-time token that connects a machine is made for that machine and sent through the SSH connection. It is never in a command or a file.
+- A machine that is connected already keeps its login. One on another account is left as it is.
+- It needs macOS or Linux on the other machine, with `curl` or `wget`. On a Windows machine, run the install command there.
+- Names with a wildcard and git hosts are not listed. A machine that is not in your SSH config can be added with `wend devices add`.
+
+The last question is whether to upload the sessions of these machines now. Only `yes` uploads. The other machines then upload in the background, also after the SSH connection ends, and write to `sync.log` next to their credentials file.
 
 ## Log in
+
+`wend setup` does this for you. By itself, or in a script:
 
 ```bash
 wend login --enroll YOUR_TOKEN
@@ -42,7 +72,7 @@ A dry run scrubs your transcripts exactly as a real sync would, then reports ins
 wend sync
 ```
 
-The first time a source is uploaded from this device, wend lists it and asks you to type `yes`. The sources it can name are `claude`, `subagents`, `codex` and `opencode`, each with a count. You confirm each source once per device. After that, the [Claude Code plugin](#claude-code-plugin) can sync confirmed sources quietly when a session ends. A source you have not confirmed is never uploaded in the background.
+The first time a source is uploaded from this device, wend lists it and asks you to type `yes`. The sources it can name are `claude`, `subagents`, `codex` and `opencode`, each with a count. You confirm each source once per device; a `yes` in `wend setup` confirms all of them at once. After that, the [Claude Code plugin](#claude-code-plugin) can sync confirmed sources quietly when a session ends. A source you have not confirmed is never uploaded in the background.
 
 In a script, `wend sync --yes` confirms for you, but only once you have run the dry run and read it.
 
@@ -74,7 +104,7 @@ This asks the server for a single-use sign-in link and opens it in your browser,
 
 ## Add another machine
 
-In the web app, **Settings** has **Add a machine**. In a terminal, on a machine that is already logged in:
+`wend setup` adds the machines in your SSH config. For any other, **Settings** in the web app has **Add a machine**, which gives the install command with a token in it. In a terminal, on a machine that is already logged in:
 
 ```bash
 wend devices add

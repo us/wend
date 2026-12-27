@@ -100,5 +100,5 @@ An agent with unrestricted shell access can still do anything you can, so treat 
 Commands that need the cloud say so when you are not logged in:
 
 ```text
-error: not logged in to wend cloud. An invite link or Settings in the web app gives you the login command; no account yet: https://wend.usxperiments.com/start
+error: not logged in to wend cloud. Run `wend setup` with your invite; no account yet: https://wend.usxperiments.com/start
 ```

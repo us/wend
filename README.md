@@ -206,7 +206,8 @@ the same file as a native skill; `wend setup` puts it in `~/.agents/skills`.
 
 ## Use it from inside Claude Code (plugin)
 
-The installer offers it, and `wend setup` adds or updates it. By hand:
+The installer offers it, and `wend setup` adds or updates it, here and on the
+machines you pick from your SSH config. By hand:
 
 ```bash
 claude plugin marketplace add us/wend

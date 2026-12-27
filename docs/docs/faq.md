@@ -49,7 +49,7 @@ Commands that change what you share, such as `share`, `login` and `team` changes
 
 ## What is wend cloud, and can I try it?
 
-It is an optional service for syncing scrubbed sessions and sharing them with a team. It is a closed beta: you ask for access on [the wend site](https://wend.usxperiments.com/access) and get an invite link. Without it, every local feature works as described. See [wend cloud: getting started](#cloud-getting-started).
+It is an optional service for syncing scrubbed sessions and sharing them with a team. It is a closed beta: you ask for access on [the wend site](https://wend.usxperiments.com/access) and get an invite link with one command that sets up your machines. Without it, every local feature works as described. See [wend cloud: getting started](#cloud-getting-started).
 
 ## How do I remove wend?
 

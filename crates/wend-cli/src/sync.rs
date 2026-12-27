@@ -1631,6 +1631,25 @@ pub fn spawn_background() {
         .spawn();
 }
 
+/// The first upload of a machine that was set up over SSH: it goes on after
+/// the connection ends, and says how it went in the sync log.
+pub(crate) fn spawn_first_upload() -> Result<()> {
+    let path = state_path("sync.log")?;
+    write_private(&path, b"")?;
+    let log = std::fs::OpenOptions::new().append(true).open(&path)?;
+    std::process::Command::new(std::env::current_exe()?)
+        .args(["sync", "--yes"])
+        // To the account it was just connected to, like the background sync.
+        .env_remove("WEND_TOKEN")
+        .env_remove("WEND_SERVER")
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .spawn()
+        .context("the upload did not start")?;
+    Ok(())
+}
+
 // ---------- offload ----------
 
 /// One file that may be deleted, with the identity of the handle it was
