@@ -27,7 +27,14 @@ It downloads the newest release for your platform, compares it with the publishe
 - **macOS and Linux:** over the `wend` you already have when that folder is yours, else into `/usr/local/bin` when it is on your PATH and you can write there, else into `~/.local/bin`. If that last folder is not on your PATH yet, the installer adds one line to your shell profile and says so.
 - **Windows:** into `%LOCALAPPDATA%\Programs\wend`, which it adds to your user PATH.
 
-At the end it looks for Claude Code, Codex and opencode, shows what it would add to them and asks once; Enter is yes. Claude Code gets [the plugin](#claude-code-plugin), Codex and opencode get [two skills](#codex-and-opencode). Say no and nothing is added; `wend setup` asks again. Without a terminal, in a script or CI, it does not ask and adds nothing.
+Then it runs `wend setup`, which asks before each step:
+
+1. **Your agents.** It looks for Claude Code, Codex and opencode and shows what it would add; Enter is yes. Claude Code gets [the plugin](#claude-code-plugin), Codex and opencode get [two skills](#codex-and-opencode).
+2. **wend cloud.** Paste your invite to connect this machine. Enter skips it, and wend works on this machine alone. See [wend cloud: getting started](#cloud-getting-started).
+3. **Your other machines.** Once connected, it lists the machines in your SSH config, and sets up the ones you pick. See [Set up your other machines](#cloud-getting-started).
+4. **The first upload.** Only when you type `yes`.
+
+Run `wend setup` again at any time, for example to add another machine. Without a terminal, in a script or CI, it does not ask and adds nothing.
 
 Two environment variables change where it goes:
 

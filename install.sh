@@ -137,8 +137,8 @@ verify() {
     die "the download does not match its checksum; nothing was installed"
 }
 
-# Asks whether Claude Code, Codex and opencode get wend too. Only with a
-# person at the terminal: a script never changes anyone's agents.
+# `wend setup` asks about the agents, wend cloud and other machines. Only with
+# a person at the terminal: a script never changes any of it.
 agents() {
   [ -t 1 ] && (: </dev/tty) 2>/dev/null || return 0
   # A wend before 0.6.0 has no setup.

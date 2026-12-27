@@ -38,7 +38,7 @@ Teams:
   unshare   Stop sharing
 
 Setup:
-  setup     Add wend to Claude Code, Codex and opencode, or update it there
+  setup     Set up your agents, wend cloud and your SSH machines
   index     Update the local index now
   doctor    Show where wend looks and what it found
   update    Install the newest release over this one
@@ -59,14 +59,21 @@ Guide: https://usxperiments.com/wend/
 The installer runs this too. See [Install](#install).
 
 ```text
-Add wend to Claude Code, Codex and opencode, or update it there
+Set up your agents, wend cloud and your SSH machines.
+
+Adds wend to Claude Code, Codex and opencode, connects this machine to wend cloud, and does the same on the machines you pick from ~/.ssh/config. It asks before each step; run it again at any time.
 
 Usage: wend setup [OPTIONS]
 
 Options:
-  -v, --verbose...  Print logs to stderr (-vv for more)
-      --yes         Add it without asking
-  -h, --help        Print help
+  -v, --verbose...
+          Print logs to stderr (-vv for more)
+
+      --yes
+          Add wend to the agents without asking. The other steps still ask
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ### wend index
@@ -763,7 +770,8 @@ Options:
 - `WEND_OPENCODE_DB`: opencode database file.
 - `WEND_DB`: Where wend keeps its index.
 - `WEND_CREDENTIALS`: Where the cloud login is stored.
-- `WEND_ENROLL_TOKEN`: Enrollment token for `wend login`.
+- `WEND_ENROLL_TOKEN`: Enrollment token for `wend login` and `wend setup`.
+- `WEND_ENROLL_SERVER`: The wend cloud server `wend setup` connects to, when it is not wend.usxperiments.com.
 - `WEND_ALLOW_NONINTERACTIVE`: Set to `1` to run a terminal-only command from a script, for that one command.
 - `WEND_EMBED_THREADS`: Cap on threads used while embedding.
 - `WEND_MODEL_CACHE`: Where the local embedding model is cached.

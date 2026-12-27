@@ -58,7 +58,7 @@ wend update
 
 ## wend cloud
 
-**`not logged in to wend cloud`.** Open your invite link, or **Settings** in the web app, for the login command. See [wend cloud: getting started](#cloud-getting-started).
+**`not logged in to wend cloud`.** Open your invite link, or **Settings** in the web app, for the command that connects this machine, or run `wend setup`. See [wend cloud: getting started](#cloud-getting-started).
 
 **`not authorized (token revoked or invalid)`.** This device's token was revoked, for example from another device or because you logged out. Log in again with a new enrollment token.
 

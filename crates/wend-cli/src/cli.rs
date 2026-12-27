@@ -504,12 +504,19 @@ pub enum Command {
         /// Alias text.
         alias: String,
     },
-    /// Add wend to Claude Code, Codex and opencode, or update it there.
+    /// Set up your agents, wend cloud and your SSH machines.
+    ///
+    /// Adds wend to Claude Code, Codex and opencode, connects this machine to
+    /// wend cloud, and does the same on the machines you pick from
+    /// ~/.ssh/config. It asks before each step; run it again at any time.
     Setup {
-        /// Add it without asking.
+        /// Add wend to the agents without asking. The other steps still ask.
         #[arg(long)]
         yes: bool,
     },
+    /// The other end of `wend setup`, on a machine it reached over SSH.
+    #[command(hide = true)]
+    SetupRemote,
     /// Install the newest release over this one.
     Update {
         /// Only report what the newest release is, changing nothing.

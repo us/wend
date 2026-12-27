@@ -3,6 +3,7 @@
 mod cli;
 mod cloud;
 mod fresh;
+mod machines;
 mod render;
 mod setup;
 mod sync;
@@ -631,6 +632,10 @@ fn run(args: Cli) -> Result<()> {
         }
         Command::ShareHook => team::share_hook(),
         Command::Setup { yes } => setup::setup(yes),
+        Command::SetupRemote => {
+            require_terminal("wend setup-remote")?;
+            machines::remote()
+        }
         Command::Unshare { name, team, yes } => team::unshare(name, team, yes),
         Command::Sync {
             dry_run,
