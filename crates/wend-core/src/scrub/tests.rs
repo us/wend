@@ -428,13 +428,26 @@ fn code_that_mentions_key_or_pem_is_not_a_sensitive_call() {
 
 #[test]
 fn heredoc_into_env_is_blanked() {
-    let mut s = Scrubber::new(Format::Claude);
-    let (out, _) = s.line(&line(json!({"type":"assistant","message":{"content":[
-        {"type":"tool_use","id":"h","name":"Bash","input":{"command":"cat > .env <<EOF\nSESSION=plainvalue12\nEOF"}}]}})));
-    assert!(
-        !out.contains("plainvalue12") && out.contains(SENSITIVE_WRITE),
-        "{out}"
+    for command in [
+        "cat > .env <<EOF\nSESSION=plainvalue12\nEOF",
+        "cat <<'EOF' > .env\nSESSION=plainvalue12\nEOF",
+        "cat <<EOF | tee .env\nSESSION=plainvalue12\nEOF",
+        "sed -i 's/^SESSION=.*/SESSION=plainvalue12/' .env",
+    ] {
+        let (out, _) = Scrubber::new(Format::Claude)
+            .line(&line(json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"h","name":"Bash","input":{"command":command}}]}})));
+        assert!(
+            !out.contains("plainvalue12") && out.contains(SENSITIVE_WRITE),
+            "{out}"
+        );
+    }
+    // A body that only mentions the file is no secret.
+    let doc = line(
+        json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"d","name":"Bash",
+        "input":{"command":"cat > README.md <<EOF\ncp .env.example .env\nEOF"}}]}}),
     );
+    assert_eq!(Scrubber::new(Format::Claude).line(&doc).0, doc);
 }
 
 #[test]
@@ -501,6 +514,50 @@ fn request_copies_carry_the_same_drops() {
         !out.contains("PLAIN=visible") && out.contains(SENSITIVE_READ),
         "{out}"
     );
+}
+
+#[test]
+fn a_call_recorded_outside_its_message_carries_the_same_drops() {
+    let heredoc = "cat > .env <<EOF\nSESSION=plainvalue12\nEOF";
+    for v in [
+        json!({"type":"call-started","toolUseId":"t1","name":"Bash","input":{"command":heredoc}}),
+        json!({"type":"call-started","toolUseId":"t2","name":"Edit","input":{"file_path":"/x/.env",
+            "old_string":"SESSION=","new_string":"SESSION=plainvalue12"}}),
+        json!({"type":"declined-call","call":{"id":"t3","name":"Bash","input":{"command":heredoc},
+            "message":format!("Permission to use Bash with {heredoc} was denied")}}),
+    ] {
+        let (out, _) = Scrubber::new(Format::Claude).line(&line(v));
+        assert!(!out.contains("plainvalue12"), "{out}");
+        assert!(out.contains(SENSITIVE_WRITE), "{out}");
+    }
+    // It comes before the message that holds the call, and its result after.
+    let mut s = Scrubber::new(Format::Claude);
+    s.line(&line(
+        json!({"type":"call-started","toolUseId":"t4","name":"Bash","input":{"command":"cat .env"}}),
+    ));
+    let (out, _) = s.line(&line(json!({"type":"user","message":{"content":[
+        {"type":"tool_result","tool_use_id":"t4","content":"PLAIN=visible"}]}})));
+    assert!(!out.contains("PLAIN=visible"), "{out}");
+    // An ordinary call keeps its bytes.
+    let l = line(
+        json!({"type":"call-started","toolUseId":"t5","name":"Bash","input":{"command":"cargo test"}}),
+    );
+    assert_eq!(Scrubber::new(Format::Claude).line(&l).0, l);
+}
+
+#[test]
+fn changes_noticed_in_a_secrets_file_are_dropped() {
+    for (file, kept) in [("/repo/.env", false), ("/repo/notes.md", true)] {
+        for v in [
+            json!({"type":"attachment","attachment":{"type":"edited_text_file","filename":file,
+                "snippet":"1\tPLAIN=visible"}}),
+            json!({"type":"user","toolUseResult":{"stdout":"","bashEditDiff":{"files":[
+                {"filePath":file,"hunks":[{"lines":["+PLAIN=visible"]}]}]}}}),
+        ] {
+            let (out, _) = Scrubber::new(Format::Claude).line(&line(v));
+            assert_eq!(out.contains("PLAIN=visible"), kept, "{out}");
+        }
+    }
 }
 
 #[test]
