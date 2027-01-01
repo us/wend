@@ -45,7 +45,7 @@ Without any, it ends with the places it looked in.
 
 **The directory the session ran in no longer exists.** For a Claude Code session, wend prints the command without the `cd`; run it in any directory. For Codex and opencode it prints a warning above the command: create or restore the directory, or resume from another one by hand.
 
-**`the transcript of this session is no longer on disk`.** Claude Code deleted it, or it was removed or offloaded. `wend show ID` still prints its text. If wend cloud holds a copy, `wend resume --cloud ID` brings it back.
+**`the transcript of this session is no longer on disk`.** Claude Code deleted it, or it was removed or offloaded. `wend show --local ID` still prints its text. If wend cloud holds a copy, `wend resume --cloud ID` brings it back.
 
 **Nothing happened after `wend resume`.** It only prints the command. Run what it printed.
 
