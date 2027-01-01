@@ -768,9 +768,14 @@ impl Store {
                AND m.text_for_fts NOT LIKE '[%'
                AND (m.role <> 'user'
                     OR (COALESCE(m.is_meta,0) = 0 AND COALESCE(m.is_compact_summary,0) = 0))
-             {order}"
+             {order} LIMIT ?3"
         ))?;
-        let rows = stmt.query_map(params![role, source], |r| {
+        // The limit counts what the filter below leaves of the user's turns, so
+        // only the other roles can have it in the query (-1 is none).
+        let in_query = limit
+            .filter(|_| role != "user")
+            .map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX));
+        let rows = stmt.query_map(params![role, source, in_query], |r| {
             Ok(ProseMessage {
                 session_id: r.get(0)?,
                 source: r.get(1)?,
@@ -781,7 +786,6 @@ impl Store {
                 text: r.get(6)?,
             })
         })?;
-        // The limit counts what is left, so it cannot be part of the query.
         // `is_meta` by text too: rows of an old index may lack the mark.
         let program = |t: &str| is_meta_text(t) || is_injected_text(t);
         let typed = rows.filter(|m| role != "user" || !m.as_ref().is_ok_and(|m| program(&m.text)));
