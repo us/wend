@@ -71,7 +71,13 @@ cargo install --git https://github.com/us/wend wend-cli --features semantic
 
 By default wend reads Claude Code sessions from `~/.claude/projects`, Codex sessions from `~/.codex/sessions` and opencode sessions from its `opencode.db` database under `~/.local/share/opencode`. Its own index lives in your user data directory, in a file named `index.db`. `wend doctor` prints all four.
 
-If your sessions live elsewhere, set these:
+If you moved an agent's folder with its own variable, `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, wend looks there instead. Sessions you still have in the old folder are added with one command, and stay in the index:
+
+```bash
+WEND_PROJECTS=~/.claude/projects WEND_CODEX_SESSIONS=~/.codex/sessions wend index --incremental
+```
+
+If your sessions live somewhere else again, set these; they win over the agents' own:
 
 | Variable | Overrides |
 |---|---|

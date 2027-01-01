@@ -765,8 +765,8 @@ Options:
 
 ## Environment variables
 
-- `WEND_PROJECTS`: Claude Code sessions directory. Default `~/.claude/projects`.
-- `WEND_CODEX_SESSIONS`: Codex sessions directory. Default `~/.codex/sessions`.
+- `WEND_PROJECTS`: Claude Code sessions directory. Default `projects` in `CLAUDE_CONFIG_DIR`, else `~/.claude/projects`.
+- `WEND_CODEX_SESSIONS`: Codex sessions directory. Default `sessions` in `CODEX_HOME`, else `~/.codex/sessions`.
 - `WEND_OPENCODE_DB`: opencode database file.
 - `WEND_DB`: Where wend keeps its index.
 - `WEND_CREDENTIALS`: Where the cloud login is stored.

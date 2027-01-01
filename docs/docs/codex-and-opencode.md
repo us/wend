@@ -26,7 +26,7 @@ wend search "auth bug" --source codex
 
 ## Where the sessions are read from
 
-Codex rollout logs are read from `~/.codex/sessions`, searched recursively. opencode sessions are read from the `opencode.db` database under `~/.local/share/opencode`. If either is missing, wend simply skips it; opencode not being installed is not an error. `wend doctor` shows what it found. To point wend somewhere else, set `WEND_CODEX_SESSIONS` or `WEND_OPENCODE_DB` (see [Install](#install)).
+Codex rollout logs are read from `~/.codex/sessions`, or from `sessions` in `CODEX_HOME` when that is set, searched recursively. opencode sessions are read from the `opencode.db` database under `~/.local/share/opencode`. If either is missing, wend simply skips it; opencode not being installed is not an error. `wend doctor` shows what it found. To point wend somewhere else, set `WEND_CODEX_SESSIONS` or `WEND_OPENCODE_DB` (see [Install](#install)).
 
 ## The skills for Codex and opencode
 

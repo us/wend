@@ -1,5 +1,6 @@
 //! Path resolution for the index database and the Claude Code transcript dir.
-//! Honors `WEND_DB` and `WEND_PROJECTS` env overrides (used by tests).
+//! Honors `WEND_DB` and `WEND_PROJECTS` env overrides (used by tests), and the
+//! variables that move the agents' own folders.
 
 use crate::error::{Error, Result};
 use etcetera::{choose_app_strategy, AppStrategy, AppStrategyArgs};
@@ -39,26 +40,33 @@ pub fn model_cache_dir() -> Result<PathBuf> {
     Ok(app_strategy()?.cache_dir().join("models"))
 }
 
-/// Directory holding Claude Code session transcripts (`~/.claude/projects`).
-/// Override with `WEND_PROJECTS`.
+/// The folder an agent keeps its files in: what its own variable says, else
+/// `name` in the home folder. An empty variable counts as not set.
+fn agent_dir(var: &str, name: &str) -> Result<PathBuf> {
+    if let Some(p) = std::env::var_os(var).filter(|p| !p.is_empty()) {
+        return Ok(PathBuf::from(p));
+    }
+    let home = etcetera::home_dir()
+        .map_err(|e| Error::InvalidData(format!("cannot find home dir: {e}")))?;
+    Ok(home.join(name))
+}
+
+/// Directory holding Claude Code session transcripts (`~/.claude/projects`,
+/// or `projects` in `CLAUDE_CONFIG_DIR`). Override with `WEND_PROJECTS`.
 pub fn projects_dir() -> Result<PathBuf> {
     if let Ok(p) = std::env::var("WEND_PROJECTS") {
         return Ok(PathBuf::from(p));
     }
-    let home = etcetera::home_dir()
-        .map_err(|e| Error::InvalidData(format!("cannot find home dir: {e}")))?;
-    Ok(home.join(".claude").join("projects"))
+    Ok(agent_dir("CLAUDE_CONFIG_DIR", ".claude")?.join("projects"))
 }
 
-/// Directory holding Codex rollout logs (`~/.codex/sessions`, recursive).
-/// Override with `WEND_CODEX_SESSIONS`.
+/// Directory holding Codex rollout logs (`~/.codex/sessions`, or `sessions` in
+/// `CODEX_HOME`, recursive). Override with `WEND_CODEX_SESSIONS`.
 pub fn codex_sessions_dir() -> Result<PathBuf> {
     if let Ok(p) = std::env::var("WEND_CODEX_SESSIONS") {
         return Ok(PathBuf::from(p));
     }
-    let home = etcetera::home_dir()
-        .map_err(|e| Error::InvalidData(format!("cannot find home dir: {e}")))?;
-    Ok(home.join(".codex").join("sessions"))
+    Ok(agent_dir("CODEX_HOME", ".codex")?.join("sessions"))
 }
 
 /// Opencode's SQLite database (`~/.local/share/opencode/opencode.db`).

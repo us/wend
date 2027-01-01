@@ -253,3 +253,68 @@ fn a_gone_folder_leaves_no_cd_in_the_resume_command() {
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(err.contains("/work/payments no longer exists"), "{err}");
 }
+
+/// `CLAUDE_CONFIG_DIR` and `CODEX_HOME` move the agents' own folders; wend
+/// looks where the agent was told to write. wend's own variables win.
+#[test]
+fn sessions_are_found_where_the_agents_were_told_to_keep_them() {
+    let home = tempfile::tempdir().unwrap();
+    let doctor = |vars: &[(&str, &Path)]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_wend"));
+        cmd.arg("doctor")
+            .stdin(Stdio::null())
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("WEND_CREDENTIALS", home.path().join("credentials.json"))
+            .env("WEND_DB", home.path().join("index.db"))
+            .env("WEND_OPENCODE_DB", home.path().join("none.db"));
+        for name in [
+            "WEND_PROJECTS",
+            "WEND_CODEX_SESSIONS",
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "WEND_TOKEN",
+            "WEND_SERVER",
+        ] {
+            cmd.env_remove(name);
+        }
+        let out = cmd.envs(vars.iter().copied()).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        let dir = |label: &str| {
+            let line = text.lines().find(|l| l.starts_with(label)).unwrap();
+            Path::new(line[label.len()..].trim()).to_path_buf()
+        };
+        (dir("claude dir:"), dir("codex dir:"), text)
+    };
+    let at = |p: &str| home.path().join(p);
+
+    let (claude, codex, _) = doctor(&[]);
+    assert_eq!(claude, at(".claude").join("projects"));
+    assert_eq!(codex, at(".codex").join("sessions"));
+
+    // `session` writes below `projects`, so the home doubles as the folder.
+    session(home.path(), ONE, "retry the webhook with a backoff");
+    let (claude, codex, text) = doctor(&[
+        ("CLAUDE_CONFIG_DIR", home.path()),
+        ("CODEX_HOME", &at("my-codex")),
+    ]);
+    assert_eq!(claude, at("projects"));
+    assert_eq!(codex, at("my-codex").join("sessions"));
+    assert!(text.contains("sessions:     1 (claude 1)"), "{text}");
+
+    let (claude, codex, _) = doctor(&[
+        ("CLAUDE_CONFIG_DIR", home.path()),
+        ("CODEX_HOME", &at("my-codex")),
+        ("WEND_PROJECTS", &at("mine")),
+        ("WEND_CODEX_SESSIONS", &at("mine-too")),
+    ]);
+    assert_eq!(claude, at("mine"));
+    assert_eq!(codex, at("mine-too"));
+
+    // Set to nothing is not set.
+    let empty = Path::new("");
+    let (claude, codex, _) = doctor(&[("CLAUDE_CONFIG_DIR", empty), ("CODEX_HOME", empty)]);
+    assert_eq!(claude, at(".claude").join("projects"));
+    assert_eq!(codex, at(".codex").join("sessions"));
+}
