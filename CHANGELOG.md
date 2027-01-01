@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.7](https://github.com/us/wend/compare/v0.7.6...v0.7.7) (2027-01-01)
+
+
+### Bug Fixes
+
+* drop secrets files from newer Claude Code records before upload ([f52f663](https://github.com/us/wend/commit/f52f6630a6c07cc47cb90085d7a6cb3bd29bae06))
+* end quietly when the output is cut off ([48a2025](https://github.com/us/wend/commit/48a202582d35844c39cf47b06ca2b2d0c4b41392))
+* keep diff lists as lists, and judge more ways to write a secrets file ([2f62ad3](https://github.com/us/wend/commit/2f62ad34921494b36a5801c8a62e2ad7985c286d))
+* let wend offload delete only what a proven backup holds ([c7e0dd3](https://github.com/us/wend/commit/c7e0dd37509b1059808abc75e57381af393d851a))
+* **update:** say what to do when GitHub refuses to answer ([69aa1b4](https://github.com/us/wend/commit/69aa1b4f0c9adf1e17fe073417f92602aba5ccb2))
+
 ## [0.7.6](https://github.com/us/wend/compare/v0.7.5...v0.7.6) (2027-01-01)
 
 
