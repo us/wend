@@ -3,6 +3,7 @@
 //! never code or paths, are matched against the local index, the user's
 //! cloud and their teams.
 
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -52,6 +53,8 @@ pub(crate) struct Blame {
     /// Seconds since the epoch.
     pub(crate) author_time: i64,
     pub(crate) committer_time: i64,
+    /// The line itself.
+    pub(crate) line: String,
 }
 
 /// Parse `git blame --porcelain` output for one line.
@@ -74,9 +77,11 @@ pub(crate) fn parse_blame(out: &str) -> Result<Blame> {
         author: String::new(),
         author_time: 0,
         committer_time: 0,
+        line: String::new(),
     };
     for l in lines {
-        if l.starts_with('\t') {
+        if let Some(line) = l.strip_prefix('\t') {
+            b.line = line.to_string();
             break;
         }
         let (key, value) = l.split_once(' ').unwrap_or((l, ""));
@@ -132,13 +137,15 @@ pub(crate) fn unquote(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// One hunk's added lines: their numbers in the new file.
+/// One hunk: the removed lines' numbers in the old file and the added lines'
+/// in the new one, either of them empty.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Hunk {
+    pub(crate) old: Range<usize>,
     pub(crate) new: Range<usize>,
 }
 
-/// The added-line ranges of a `--unified=0` diff, read by position: each
+/// The line ranges of a `--unified=0` diff, read by position: each
 /// `@@ -a,b +c,d @@` header is followed by exactly `b` removed and `d`
 /// added lines (plus `\ No newline` markers), so a code line that looks like
 /// a header is never mistaken for one.
@@ -171,11 +178,10 @@ pub(crate) fn parse_hunks(diff: &str) -> Vec<Hunk> {
                 None => break,
             }
         }
-        if new.1 > 0 {
-            out.push(Hunk {
-                new: new.0..new.0 + new.1,
-            });
-        }
+        out.push(Hunk {
+            old: old.0..old.0 + old.1,
+            new: new.0..new.0 + new.1,
+        });
     }
     out
 }
@@ -242,6 +248,9 @@ pub(crate) struct Traced {
     /// The file as of the blamed commit (or the working file, uncommitted).
     pub(crate) text: String,
     pub(crate) lines: Range<usize>,
+    /// The lines, as hashes, that the commit took out and put in more often:
+    /// copies.
+    pub(crate) copied: HashSet<i64>,
 }
 
 fn git(dir: &Path, args: &[&str], what: &str) -> Result<String> {
@@ -263,6 +272,93 @@ const PINNED: [&str; 8] = [
 
 fn pinned<'a>(args: &[&'a str]) -> Vec<&'a str> {
     PINNED.iter().copied().chain(args.iter().copied()).collect()
+}
+
+/// Commits [`written`] goes back over at most.
+const MAX_MOVES: usize = 20;
+
+/// The commit that wrote the line, where blame named one that only moved or
+/// indented it. Lost is better than invented: a line is followed only to a
+/// place where it read the same and which the commit took it out of, and only
+/// when the commit added it no more often than it took it out. Any other line
+/// was typed or pasted again, and belongs to whoever did that.
+fn written(root: &Path, mut blame: Blame) -> Blame {
+    for _ in 0..MAX_MOVES {
+        match before_move(root, &blame) {
+            Some(older) => blame = older,
+            None => break,
+        }
+    }
+    blame
+}
+
+/// How often a diff adds each line and how often it takes it out, by hash.
+fn added_and_taken(diff: &str) -> HashMap<i64, (usize, usize)> {
+    let mut counts = HashMap::new();
+    for l in diff.lines() {
+        let (added, taken) = match l.as_bytes().first() {
+            Some(b'+') => (1, 0),
+            Some(b'-') => (0, 1),
+            _ => continue,
+        };
+        if let Some(hash) = line_hash(&l[1..]) {
+            let c: &mut (usize, usize) = counts.entry(hash).or_default();
+            *c = (c.0 + added, c.1 + taken);
+        }
+    }
+    counts
+}
+
+/// One step of [`written`]: blame for the place the commit took the line from.
+fn before_move(root: &Path, blame: &Blame) -> Option<Blame> {
+    let sha = blame.sha.as_deref()?;
+    let ask = |flags: &[&str], line: usize, rev: &str, path: &str| {
+        let range = format!("{line},{line}");
+        let mut args = vec!["blame", "--porcelain"];
+        args.extend(flags);
+        args.extend(["-L", &range, rev, "--", path]);
+        parse_blame(&sync::git(root, &pinned(&args))?).ok()
+    };
+    // This one commit alone: a line it did not write is blamed on its parent,
+    // with the place it had there. 20 letters and digits make a line its own,
+    // in another file too (git wants 40 there): shorter ones are common.
+    let old = ask(
+        &["-w", "-M20", "-C20"],
+        blame.orig_line,
+        &format!("{sha}^!"),
+        &blame.orig_path,
+    )?;
+    let parent = old.sha.as_deref().filter(|p| *p != sha)?;
+    let diff = |path: &str| {
+        let args = [
+            "diff",
+            parent,
+            sha,
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--unified=0",
+            "--inter-hunk-context=0",
+            "--",
+            path,
+        ];
+        sync::git(root, &pinned(&args))
+    };
+    let taken = parse_hunks(&diff(&format!(":(top,literal){}", old.orig_path))?)
+        .iter()
+        .any(|h| h.old.contains(&old.orig_line));
+    if !taken {
+        return None;
+    }
+    // A line that `-w` takes for the same, but that reads differently, was not
+    // taken out either.
+    let counts = added_and_taken(&diff(":/")?);
+    let (added, taken) = counts.get(&line_hash(&blame.line)?)?;
+    if added > taken {
+        return None;
+    }
+    ask(&[], old.orig_line, parent, &old.orig_path)
 }
 
 /// Run git for `file:line`, `file` relative to `here` (the current
@@ -311,9 +407,12 @@ pub(crate) fn trace(here: &Path, file: &Path, line: usize) -> Result<Traced> {
             current,
             root,
             binary: bytes.contains(&0),
+            copied: HashSet::new(),
             text: String::from_utf8_lossy(&bytes).into_owned(),
         });
     };
+    let blame = written(&root, blame);
+    let sha = blame.sha.clone().unwrap_or(sha);
     let parents = git(
         &root,
         &["rev-list", "--parents", "-n", "1", &sha],
@@ -353,6 +452,11 @@ pub(crate) fn trace(here: &Path, file: &Path, line: usize) -> Result<Traced> {
         "reading the file at the blamed commit",
     )?;
     Ok(Traced {
+        copied: added_and_taken(&diff)
+            .into_iter()
+            .filter(|(_, (added, taken))| *taken > 0 && added > taken)
+            .map(|(hash, _)| hash)
+            .collect(),
         binary: text.contains('\0') || diff.lines().any(|l| l.starts_with("Binary files ")),
         blame,
         current,
@@ -377,6 +481,31 @@ pub(crate) struct Request {
     root_commit: String,
     remotes: Vec<String>,
     limit: usize,
+    /// How many of the hashes a session must have written to be the writer.
+    #[serde(skip)]
+    need: usize,
+}
+
+/// A writer matches one line beside the target, when more was sent: a common
+/// line (`return Ok(());`) written elsewhere in the file alone confirms
+/// nothing. When the target also stands outside the commit's own lines, or is
+/// a copy, the commit may only have repeated it, so a writer needs a line that
+/// was not there; if there is none, no session can be told apart and none is
+/// confirmed.
+fn lines_needed(hashes: &[i64], target: i64, t: &Traced) -> usize {
+    let mut outside: HashSet<i64> = t
+        .text
+        .lines()
+        .enumerate()
+        .filter(|(i, _)| !t.lines.contains(&(i + 1)))
+        .filter_map(|(_, l)| line_hash(l))
+        .collect();
+    outside.extend(&t.copied);
+    if outside.contains(&target) {
+        1 + hashes.iter().filter(|h| outside.contains(h)).count()
+    } else {
+        hashes.len().min(2)
+    }
 }
 
 impl Request {
@@ -448,6 +577,7 @@ pub(crate) fn request(t: &Traced) -> std::result::Result<Request, Untraced> {
         })
         .unwrap_or_default();
     Ok(Request {
+        need: lines_needed(&hashes, target, t),
         hashes,
         target,
         commit_time: t.blame.sha.as_ref().map(|_| t.blame.committer_time * 1000),
@@ -481,11 +611,9 @@ pub(crate) struct Found {
 }
 
 /// [`Found::confirmed`]; `before_commit` is true when there is no commit
-/// time. When more than the target was sent, the hit must also match one
-/// other line: a common line (`return Ok(());`) written elsewhere in the file
-/// alone confirms nothing.
-fn confirmed(h: &WhyHit, sent: usize) -> bool {
-    h.target && h.qualified && h.before_commit && (sent <= 1 || h.matched >= 2)
+/// time, `need` is [`Request::need`].
+fn confirmed(h: &WhyHit, need: usize) -> bool {
+    h.target && h.qualified && h.before_commit && h.matched >= need
 }
 
 #[derive(Deserialize)]
@@ -497,18 +625,18 @@ struct TeamHit {
     team: String,
 }
 
-/// One list in the one order, a session once (its best hit); `sent` is how
-/// many hashes the request held.
-pub(crate) fn merge(mut all: Vec<Found>, sent: usize) -> Vec<Found> {
+/// One list in the one order, a session once (its best hit); `need` is
+/// [`Request::need`].
+pub(crate) fn merge(mut all: Vec<Found>, need: usize) -> Vec<Found> {
     // Without the target line, a match in another repository is a common line
     // (`Ok(())`), not a trace of this commit.
     all.retain(|f| f.hit.target || f.hit.qualified);
     all.sort_by(|a, b| order(&a.hit, &b.hit));
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     all.retain(|f| seen.insert(f.hit.session_id.clone()));
     all.truncate(LIMIT);
     for f in &mut all {
-        f.confirmed = confirmed(&f.hit, sent);
+        f.confirmed = confirmed(&f.hit, need);
     }
     all
 }
@@ -633,7 +761,7 @@ pub fn run(target: &str, team: Option<String>, local: bool, json: bool) -> Resul
     let (hits, me, warnings, untraced) = match request(&t) {
         Ok(req) => {
             let a = ask(&req, team.as_deref(), local)?;
-            (merge(a.found, req.hashes.len()), a.me, a.warnings, None)
+            (merge(a.found, req.need), a.me, a.warnings, None)
         }
         Err(u) => (Vec::new(), None, Vec::new(), Some(u)),
     };
@@ -834,13 +962,26 @@ mod tests {
                     @@ -10,2 +9 @@\n-a\n-b\n+c\n\\ No newline at end of file\n";
         assert_eq!(
             parse_hunks(diff),
-            vec![Hunk { new: 1..3 }, Hunk { new: 9..10 }]
+            vec![
+                Hunk {
+                    old: 1..1,
+                    new: 1..3
+                },
+                Hunk {
+                    old: 5..6,
+                    new: 7..7
+                },
+                Hunk {
+                    old: 10..12,
+                    new: 9..10
+                }
+            ]
         );
     }
 
     #[test]
     fn the_hunk_window_holds_the_target_and_at_most_200_lines() {
-        let hunks = [Hunk { new: 10..20 }, Hunk { new: 100..600 }];
+        let hunks = [10..20, 100..600].map(|new| Hunk { old: 1..1, new });
         assert_eq!(hunk_lines(&hunks, 12), 10..20);
         assert_eq!(hunk_lines(&hunks, 50), 50..51, "not in a hunk: alone");
         let w = hunk_lines(&hunks, 120);
@@ -1109,7 +1250,7 @@ mod tests {
         elsewhere.hit.qualified = false;
         let mut copy = found("copy", true, 3, None);
         copy.hit.qualified = false;
-        let merged = merge(vec![elsewhere, copy, found("touch", false, 1, None)], 5);
+        let merged = merge(vec![elsewhere, copy, found("touch", false, 1, None)], 2);
         let ids: Vec<&str> = merged.iter().map(|f| f.hit.session_id.as_str()).collect();
         assert_eq!(ids, vec!["copy", "touch"]);
     }
@@ -1124,6 +1265,7 @@ mod tests {
             author: "Ada".into(),
             author_time: 1_764_000_000,
             committer_time: 1_764_000_000,
+            line: String::new(),
         };
         let t = "src/q.rs:3";
         let text = |u: Option<&Untraced>, hits: &[Found]| {
@@ -1213,10 +1355,10 @@ mod tests {
     #[test]
     fn a_lone_common_line_confirms_nothing() {
         // Wrote only the target's text (elsewhere in the file): a candidate.
-        let lone = merge(vec![found("lone", true, 1, None)], 5);
+        let lone = merge(vec![found("lone", true, 1, None)], 2);
         assert!(lone[0].hit.target && !lone[0].confirmed);
         // The real writer of the hunk matched more of it.
-        let writer = merge(vec![found("writer", true, 3, None)], 5);
+        let writer = merge(vec![found("writer", true, 3, None)], 2);
         assert!(writer[0].confirmed);
         // A one-line hunk keeps the old rule.
         let single = merge(vec![found("single", true, 1, None)], 1);
