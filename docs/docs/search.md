@@ -163,7 +163,7 @@ When you are logged in to wend cloud, `wend search` searches the cloud by defaul
 
 ## Dump your own messages
 
-`wend messages` prints the prompts you typed across all sessions, oldest first, with tool results, system reminders and slash commands removed. It is meant for analysing your own habits.
+`wend messages` prints the prompts you typed across all sessions, oldest first. Tool results, slash commands and what the program writes into your turn (reminders, skill texts, summaries, hook output, messages of other agents) are left out, and `--limit` counts only what is left. It is meant for analysing your own habits.
 
 ```bash
 wend messages --source claude --limit 3

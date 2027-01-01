@@ -316,7 +316,7 @@ Options:
 ```text
 Print the messages you typed, across all sessions.
 
-Real prompts only: tool results, system reminders, and slash commands are excluded (same filter the semantic index uses). For self-analysis.
+Real prompts only: tool results, slash commands, and what the program writes into your turn (reminders, skill texts, summaries, hook output, messages of other agents) are left out. For self-analysis.
 
 Usage: wend messages [OPTIONS]
 
