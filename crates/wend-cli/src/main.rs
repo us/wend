@@ -560,9 +560,40 @@ fn run(args: Cli) -> Result<()> {
                 return Ok(());
             }
             let store = fresh::open()?;
-            let sess = resolve_or_report(&store, &id)?;
+            let mut sess = resolve_or_report(&store, &id)?;
             // The agent only finds the plain file.
-            let path = store.session_file_path(sess.pk)?;
+            let mut path = store.session_file_path(sess.pk)?;
+            // Claude Code deletes old transcripts; the index keeps their text.
+            if let Some(p) = path.clone().filter(|p| sess.source == "claude" && gone(p)) {
+                // A moved transcript leaves its old row behind: take the one still there.
+                let mut moved = None;
+                for other in store.find_sessions(&sess.session_id, 25)? {
+                    let there = store.session_file_path(other.pk)?.filter(|p| !gone(p));
+                    if other.session_id == sess.session_id && there.is_some() {
+                        moved = Some((other, there));
+                        break;
+                    }
+                }
+                let gz = format!("{p}.gz");
+                if let Some(found) = moved {
+                    (sess, path) = found;
+                } else if !gone(&gz) {
+                    path = Some(gz);
+                } else {
+                    let id = render::safe(short(&sess.session_id));
+                    let logged_in = cloud::logged_in();
+                    // With a login, `show` would ask the cloud for it.
+                    let local = if logged_in { "--local " } else { "" };
+                    let cloud = if logged_in || sync::is_offloaded(std::path::Path::new(&p))? {
+                        format!("\na copy in wend cloud can be reopened: wend resume --cloud {id}")
+                    } else {
+                        String::new()
+                    };
+                    anyhow::bail!(
+                        "the transcript of this session is no longer on disk, so Claude Code cannot reopen it\nwend still has its text: wend show {local}{id}{cloud}"
+                    );
+                }
+            }
             if let Some(gz) = path.filter(|p| p.ends_with(".jsonl.gz")) {
                 eprintln!(
                     "{}",
@@ -959,6 +990,13 @@ fn run_semantic(
     )?)
 }
 
+/// Is this transcript no longer on disk? A relative path (a relative
+/// `WEND_PROJECTS`) cannot be judged from another folder and counts as there.
+fn gone(path: &str) -> bool {
+    let path = std::path::Path::new(path);
+    path.is_absolute() && !path.exists()
+}
+
 /// Is the session in the local index *and* its transcript still on disk? An
 /// offloaded session stays in the index but its file is gone.
 fn on_this_machine(id: &str) -> bool {
@@ -1013,6 +1051,21 @@ fn print_next(id: &str) {
 fn print_resume(sess: &SessionRef) {
     if let Some(cwd) = &sess.project_path {
         if !std::path::Path::new(cwd).is_dir() {
+            // Claude Code opens a session by its id from any folder.
+            if sess.source == "claude" {
+                eprintln!(
+                    "{}",
+                    render::safe(&format!(
+                        "{cwd} no longer exists; run this in the folder you want to go on in"
+                    ))
+                );
+                let gone = SessionRef {
+                    project_path: None,
+                    ..sess.clone()
+                };
+                println!("{}", resume_command(&gone));
+                return;
+            }
             eprintln!(
                 "{}",
                 render::safe(&format!(

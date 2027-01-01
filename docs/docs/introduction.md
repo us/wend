@@ -47,7 +47,7 @@ Each hit shows the tool and project in brackets, the session title, the full ses
 - **Find** a past session by keyword: `wend search stripe webhook`.
 - **Read** it with numbered messages, or only a slice: `wend show a1b2 --range 2:3`.
 - **Recover** the history a compaction hid: `wend show a1b2 --recovered`.
-- **Resume** it: `wend resume a1b2` prints the exact command for that session's tool, with the `cd` first.
+- **Resume** it: `wend resume a1b2` prints the exact command for that session's tool, with the `cd` first when that directory still exists.
 - **Label** a session so you can find it again: `wend name a1b2 "payment-webhook"`.
 - **Map** your projects and their sessions: `wend tree`.
 - **Trace** a committed line back to the session that wrote it: `wend why src/retry.rs:12`.

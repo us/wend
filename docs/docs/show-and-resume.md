@@ -109,10 +109,20 @@ cd /work/web-shop && claude --resume b2c3d4e5-2222-4bbb-8bbb-000000000002
 - Codex sessions print `codex resume SESSION_ID`.
 - opencode sessions print `opencode run --session SESSION_ID`.
 
-Each one starts with a `cd` into the directory the session ran in, because the tools look sessions up by directory. If that directory no longer exists, wend still prints the command and adds a warning on the line above it:
+Each one starts with a `cd` into the directory the session ran in. If that directory no longer exists, a Claude Code session gets the command without the `cd`, because Claude Code can open it from any directory. Run it where you want to go on:
 
 ```text
-warning: project dir no longer exists: /work/web-shop (the cd will fail; resume manually from another dir if needed)
+/work/web-shop no longer exists; run this in the folder you want to go on in
+claude --resume b2c3d4e5-2222-4bbb-8bbb-000000000002
+```
+
+This works in an interactive terminal, not with `claude -p`. For Codex and opencode, wend keeps the `cd` and prints a warning above the command.
+
+Claude Code deletes old transcripts. Such a session cannot be reopened, but wend still has its text if it read the session before. `wend resume` then says so, prints no command and ends with exit code 1:
+
+```text
+error: the transcript of this session is no longer on disk, so Claude Code cannot reopen it
+wend still has its text: wend show b2c3d4e5
 ```
 
 A running session cannot resume another one, so when an agent asks wend for a resume command it hands the command to you rather than running it.
