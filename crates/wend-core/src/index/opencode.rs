@@ -382,6 +382,7 @@ fn assemble_opencode(s: RawSession, messages: Vec<RawMessage>) -> AssembledSessi
         title,
         has_compaction: s.time_compacting.is_some(),
         messages: records,
+        superseded: Vec::new(),
         boundaries: Vec::new(),
         worktrees: Vec::new(),
         bridges: Vec::new(),

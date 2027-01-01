@@ -4,6 +4,7 @@
 //! processes to read concurrently; within a process all access goes through the
 //! one connection (a CLI invocation does one job and exits).
 
+mod keep;
 pub mod schema;
 mod why;
 
@@ -298,205 +299,20 @@ impl Store {
     /// Idempotently (re)write all rows for one session file in a single
     /// transaction: delete everything keyed to the file, then re-insert.
     pub fn replace_session(&mut self, s: &AssembledSession) -> Result<()> {
-        let now = now_ms();
         let tx = self.conn.transaction()?;
+        write_session(&tx, s)?;
+        tx.commit()?;
+        Ok(())
+    }
 
-        // CASCADE clears messages/boundaries/boundary_messages/workflows/worktrees;
-        // FTS triggers fire on the cascaded message deletes. relations has no FK.
-        // Preserve a user-set alias (custom_title) across a full re-index — it
-        // lives only in the DB, not in the .jsonl, so a plain DELETE+reinsert
-        // would otherwise wipe it (data-loss footgun).
-        // A transcript and its compressed form (Codex writes `.zst`, people
-        // gzip Claude Code's) are one session, so the name carries over.
-        let sibling = [".zst", ".gz"]
-            .iter()
-            .find_map(|ext| s.file_path.strip_suffix(ext))
-            .map(String::from)
-            .unwrap_or_else(|| {
-                let ext = if s.source_kind == "codex" {
-                    "zst"
-                } else {
-                    "gz"
-                };
-                format!("{}.{ext}", s.file_path)
-            });
-        let existing_custom: Option<String> = tx
-            .query_row(
-                "SELECT custom_title FROM sessions
-                 WHERE custom_title IS NOT NULL
-                   AND (file_path=?1 OR (file_path=?2 AND session_id=?3))
-                 ORDER BY file_path=?1 DESC LIMIT 1",
-                params![s.file_path, sibling, s.session_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let custom_title = s.custom_title.clone().or(existing_custom);
-        let title = custom_title.clone().unwrap_or_else(|| s.title.clone());
-
-        tx.execute(
-            "DELETE FROM sessions WHERE file_path=?1",
-            params![s.file_path],
-        )?;
-        if tx.execute(
-            "DELETE FROM sessions WHERE file_path=?1 AND session_id=?2",
-            params![sibling, s.session_id],
-        )? > 0
-        {
-            tx.execute(
-                "DELETE FROM relations WHERE source_path=?1",
-                params![sibling],
-            )?;
-            // Or that file would count as unchanged when it comes back.
-            tx.execute("DELETE FROM session_files WHERE path=?1", params![sibling])?;
-        }
-        tx.execute(
-            "DELETE FROM relations WHERE source_path=?1",
-            params![s.file_path],
-        )?;
-
-        tx.execute(
-            "INSERT INTO sessions(session_id, source_kind, file_path, project_path, project_name,
-                git_branch, first_ts, last_ts, ai_title, custom_title, title,
-                message_count, has_compaction, indexed_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
-            params![
-                s.session_id,
-                s.source_kind,
-                s.file_path,
-                s.project_path,
-                s.project_name,
-                s.git_branch,
-                s.first_ts,
-                s.last_ts,
-                s.ai_title,
-                custom_title,
-                title,
-                s.messages.len() as i64,
-                s.has_compaction as i64,
-                now
-            ],
-        )?;
-        let session_fk = tx.last_insert_rowid();
-
-        {
-            let mut stmt = tx.prepare_cached(
-                "INSERT INTO messages(session_fk, uuid, parent_uuid, line_no, source_file,
-                    type, subtype, role, ts, cwd, content_json, text_for_fts,
-                    is_sidechain, is_compact_summary, is_meta)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-            )?;
-            for m in &s.messages {
-                let content_json = serde_json::to_string(&m.blocks).unwrap_or_default();
-                // The harness flag, or meta-looking text (rows without the flag).
-                let is_meta = m.is_meta
-                    || (m.role.as_deref() == Some("user")
-                        && why::is_meta(&why::text_of(&m.blocks)));
-                stmt.execute(params![
-                    session_fk,
-                    m.uuid,
-                    m.parent_uuid,
-                    m.line_no as i64,
-                    s.file_path,
-                    m.rec_type,
-                    m.subtype,
-                    m.role,
-                    m.ts,
-                    m.cwd,
-                    content_json,
-                    m.fts_text,
-                    m.is_sidechain as i64,
-                    m.is_compact_summary as i64,
-                    is_meta as i64
-                ])?;
-            }
-        }
-        // Edit spans (`why`): Claude Code only, the one source with edit data.
-        if s.source_kind == "claude" {
-            let spans = crate::why::extract_spans(
-                s.messages
-                    .iter()
-                    .map(|m| (m.line_no as i64, m.blocks.as_slice())),
-            );
-            why::insert_spans(&tx, session_fk, &spans)?;
-        }
-        {
-            let mut stmt = tx.prepare_cached(
-                "INSERT INTO boundaries(session_fk, line_no, uuid, parent_uuid, logical_parent_uuid,
-                    logical_parent_file, trigger, pre_tokens, post_tokens, ts)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            )?;
-            for b in &s.boundaries {
-                stmt.execute(params![
-                    session_fk,
-                    b.line_no as i64,
-                    b.uuid,
-                    b.parent_uuid,
-                    b.logical_parent_uuid,
-                    Option::<String>::None,
-                    b.trigger,
-                    b.pre_tokens,
-                    b.post_tokens,
-                    b.ts
-                ])?;
-            }
-        }
-        {
-            let mut stmt = tx.prepare_cached(
-                "INSERT INTO worktrees(session_fk, original_cwd, worktree_path, worktree_name,
-                    branch, original_branch, original_head, continues_session_id, link_confidence)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            )?;
-            for w in &s.worktrees {
-                stmt.execute(params![
-                    session_fk,
-                    w.original_cwd,
-                    w.worktree_path,
-                    w.worktree_name,
-                    w.branch,
-                    w.original_branch,
-                    w.original_head,
-                    w.continues_session_id,
-                    Option::<String>::None
-                ])?;
-            }
-        }
-        {
-            let mut stmt = tx.prepare_cached(
-                "INSERT INTO relations(parent_fk, child_fk, relation_type, evidence, confidence,
-                    source_path, tool_use_id, workflow_id)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            )?;
-            for br in &s.bridges {
-                stmt.execute(params![
-                    session_fk,
-                    Option::<i64>::None,
-                    "bridge",
-                    br.bridge_session_id,
-                    "explicit",
-                    s.file_path,
-                    Option::<String>::None,
-                    Option::<String>::None
-                ])?;
-            }
-        }
-
-        tx.execute(
-            "INSERT INTO session_files(path, source_kind, mtime_ns, size, parser_version,
-                scan_started_at, scan_finished_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?6)
-             ON CONFLICT(path) DO UPDATE SET
-                mtime_ns=excluded.mtime_ns, size=excluded.size,
-                parser_version=excluded.parser_version, scan_finished_at=excluded.scan_finished_at",
-            params![
-                s.file_path,
-                s.source_kind,
-                s.file_mtime_ns,
-                s.file_size,
-                PARSER_VERSION,
-                now
-            ],
-        )?;
-
+    /// [`Store::replace_session`] for a file on the person's own machine, where
+    /// the index may hold the only copy: messages the file lost stay, and are
+    /// added to `s`. A server uses the other one: it must drop what an upload
+    /// no longer holds.
+    pub fn update_session(&mut self, s: &mut AssembledSession) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        keep::keep_lost(&tx, s)?;
+        write_session(&tx, s)?;
         tx.commit()?;
         Ok(())
     }
@@ -1205,6 +1021,213 @@ impl Store {
         }
         Ok(hits)
     }
+}
+
+/// Delete everything keyed to the file of `s`, then insert it again.
+fn write_session(tx: &Connection, s: &AssembledSession) -> Result<()> {
+    let now = now_ms();
+
+    // CASCADE clears messages/boundaries/boundary_messages/workflows/worktrees;
+    // FTS triggers fire on the cascaded message deletes. relations has no FK.
+    // Preserve a user-set alias (custom_title) across a full re-index — it
+    // lives only in the DB, not in the .jsonl, so a plain DELETE+reinsert
+    // would otherwise wipe it (data-loss footgun).
+    // The name carries over from the compressed form, or to it.
+    let sibling = sibling(s);
+    let existing_custom: Option<String> = tx
+        .query_row(
+            "SELECT custom_title FROM sessions
+                 WHERE custom_title IS NOT NULL
+                   AND (file_path=?1 OR (file_path=?2 AND session_id=?3))
+                 ORDER BY file_path=?1 DESC LIMIT 1",
+            params![s.file_path, sibling, s.session_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let custom_title = s.custom_title.clone().or(existing_custom);
+    let title = custom_title.clone().unwrap_or_else(|| s.title.clone());
+
+    tx.execute(
+        "DELETE FROM sessions WHERE file_path=?1",
+        params![s.file_path],
+    )?;
+    if tx.execute(
+        "DELETE FROM sessions WHERE file_path=?1 AND session_id=?2",
+        params![sibling, s.session_id],
+    )? > 0
+    {
+        tx.execute(
+            "DELETE FROM relations WHERE source_path=?1",
+            params![sibling],
+        )?;
+        // Or that file would count as unchanged when it comes back.
+        tx.execute("DELETE FROM session_files WHERE path=?1", params![sibling])?;
+    }
+    tx.execute(
+        "DELETE FROM relations WHERE source_path=?1",
+        params![s.file_path],
+    )?;
+
+    tx.execute(
+        "INSERT INTO sessions(session_id, source_kind, file_path, project_path, project_name,
+                git_branch, first_ts, last_ts, ai_title, custom_title, title,
+                message_count, has_compaction, indexed_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+        params![
+            s.session_id,
+            s.source_kind,
+            s.file_path,
+            s.project_path,
+            s.project_name,
+            s.git_branch,
+            s.first_ts,
+            s.last_ts,
+            s.ai_title,
+            custom_title,
+            title,
+            s.messages.len() as i64,
+            s.has_compaction as i64,
+            now
+        ],
+    )?;
+    let session_fk = tx.last_insert_rowid();
+
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO messages(session_fk, uuid, parent_uuid, line_no, source_file,
+                    type, subtype, role, ts, cwd, content_json, text_for_fts,
+                    is_sidechain, is_compact_summary, is_meta)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+        )?;
+        for m in &s.messages {
+            let content_json = serde_json::to_string(&m.blocks).unwrap_or_default();
+            // The harness flag, or meta-looking text (rows without the flag).
+            let is_meta = m.is_meta
+                || (m.role.as_deref() == Some("user") && why::is_meta(&why::text_of(&m.blocks)));
+            stmt.execute(params![
+                session_fk,
+                m.uuid,
+                m.parent_uuid,
+                m.line_no as i64,
+                s.file_path,
+                m.rec_type,
+                m.subtype,
+                m.role,
+                m.ts,
+                m.cwd,
+                content_json,
+                m.fts_text,
+                m.is_sidechain as i64,
+                m.is_compact_summary as i64,
+                is_meta as i64
+            ])?;
+        }
+    }
+    // Edit spans (`why`): Claude Code only, the one source with edit data.
+    if s.source_kind == "claude" {
+        let spans = crate::why::extract_spans(
+            s.messages
+                .iter()
+                .map(|m| (m.line_no as i64, m.blocks.as_slice())),
+        );
+        why::insert_spans(tx, session_fk, &spans)?;
+    }
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO boundaries(session_fk, line_no, uuid, parent_uuid, logical_parent_uuid,
+                    logical_parent_file, trigger, pre_tokens, post_tokens, ts)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        )?;
+        for b in &s.boundaries {
+            stmt.execute(params![
+                session_fk,
+                b.line_no as i64,
+                b.uuid,
+                b.parent_uuid,
+                b.logical_parent_uuid,
+                Option::<String>::None,
+                b.trigger,
+                b.pre_tokens,
+                b.post_tokens,
+                b.ts
+            ])?;
+        }
+    }
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO worktrees(session_fk, original_cwd, worktree_path, worktree_name,
+                    branch, original_branch, original_head, continues_session_id, link_confidence)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        )?;
+        for w in &s.worktrees {
+            stmt.execute(params![
+                session_fk,
+                w.original_cwd,
+                w.worktree_path,
+                w.worktree_name,
+                w.branch,
+                w.original_branch,
+                w.original_head,
+                w.continues_session_id,
+                Option::<String>::None
+            ])?;
+        }
+    }
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO relations(parent_fk, child_fk, relation_type, evidence, confidence,
+                    source_path, tool_use_id, workflow_id)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        )?;
+        for br in &s.bridges {
+            stmt.execute(params![
+                session_fk,
+                Option::<i64>::None,
+                "bridge",
+                br.bridge_session_id,
+                "explicit",
+                s.file_path,
+                Option::<String>::None,
+                Option::<String>::None
+            ])?;
+        }
+    }
+
+    tx.execute(
+        "INSERT INTO session_files(path, source_kind, mtime_ns, size, parser_version,
+                scan_started_at, scan_finished_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?6)
+             ON CONFLICT(path) DO UPDATE SET
+                mtime_ns=excluded.mtime_ns, size=excluded.size,
+                parser_version=excluded.parser_version, scan_finished_at=excluded.scan_finished_at",
+        params![
+            s.file_path,
+            s.source_kind,
+            s.file_mtime_ns,
+            s.file_size,
+            PARSER_VERSION,
+            now
+        ],
+    )?;
+
+    Ok(())
+}
+
+/// A transcript and its compressed form (Codex writes `.zst`, people gzip
+/// Claude Code's) are one session: the other path of the two.
+fn sibling(s: &AssembledSession) -> String {
+    [".zst", ".gz"]
+        .iter()
+        .find_map(|ext| s.file_path.strip_suffix(ext))
+        .map(String::from)
+        .unwrap_or_else(|| {
+            let ext = if s.source_kind == "codex" {
+                "zst"
+            } else {
+                "gz"
+            };
+            format!("{}.{ext}", s.file_path)
+        })
 }
 
 /// Bump when the parser's output changes. Recorded per file in

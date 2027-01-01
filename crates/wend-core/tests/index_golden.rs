@@ -3,7 +3,7 @@
 //! Hermetic: uses a tempdir, never `~/.claude`.
 
 use std::path::PathBuf;
-use wend_core::index::{index_all, index_all_sources, Sources};
+use wend_core::index::{index_all, index_all_sources, index_codex, Sources};
 use wend_core::search::{now_ms, search, SearchFilters};
 use wend_core::store::Store;
 
@@ -364,32 +364,27 @@ fn reindex_after_mutation_leaves_no_orphans() {
             .is_empty()
     );
 
-    // Mutate: replace the file with a tiny 2-message session.
-    std::fs::write(
-        &file,
-        "{\"type\":\"user\",\"uuid\":\"x1\",\"parentUuid\":null,\"message\":{\"role\":\"user\",\"content\":\"totally different topic\"}}\n\
-         {\"type\":\"assistant\",\"uuid\":\"x2\",\"parentUuid\":\"x1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n",
-    )
-    .unwrap();
+    // Mutate: the same messages with other words in them.
+    let text = std::fs::read_to_string(&file).unwrap();
+    let text = text
+        .replace("gradient", "momentum")
+        .replace("Gradient", "Momentum");
+    std::fs::write(&file, text).unwrap();
     index_all(&mut store, &projects, false).unwrap();
 
     assert_eq!(store.session_count().unwrap(), 1);
-    assert_eq!(store.message_count().unwrap(), 2, "old messages gone");
+    assert_eq!(store.message_count().unwrap(), 7, "no message twice");
     // Old content no longer searchable → no orphan FTS rows.
     assert!(
         search(&store, "gradient", 10, &SearchFilters::default(), now_ms())
             .unwrap()
             .is_empty()
     );
-    assert!(!search(
-        &store,
-        "different topic",
-        10,
-        &SearchFilters::default(),
-        now_ms()
-    )
-    .unwrap()
-    .is_empty());
+    assert!(
+        !search(&store, "momentum", 10, &SearchFilters::default(), now_ms())
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(store.foreign_key_violations().unwrap(), 0);
     store.fts_integrity_check().unwrap();
 }
@@ -1116,4 +1111,268 @@ fn message_rows_say_which_text_nobody_typed() {
         .map(|m| m.is_meta)
         .collect();
     assert_eq!(meta, [true, false, false, true]);
+}
+
+/// A Claude Code line of the session in the tests below.
+fn said(uuid: &str, role: &str, min: u32, text: &str) -> String {
+    format!(
+        "{}\n",
+        serde_json::json!({
+            "type": role, "uuid": uuid, "sessionId": "s1", "cwd": "/work/shop",
+            "timestamp": format!("2026-10-02T09:{min:02}:00.000Z"),
+            "message": { "role": role, "content": text },
+        })
+    )
+}
+
+/// The texts of the only session, in the order `show` prints them.
+fn texts(store: &Store) -> Vec<String> {
+    let found = store.find_sessions("", 5).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    store
+        .session_messages(found[0].pk)
+        .unwrap()
+        .iter()
+        .map(|m| {
+            let blocks: Vec<wend_core::model::Block> =
+                serde_json::from_str(&m.content_json).unwrap();
+            wend_core::why::text_of(&blocks)
+        })
+        .collect()
+}
+
+fn finds(store: &Store, word: &str) -> bool {
+    !search(store, word, 10, &SearchFilters::default(), now_ms())
+        .unwrap()
+        .is_empty()
+}
+
+#[test]
+fn a_transcript_that_shrinks_keeps_what_was_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("-work-shop/s1.jsonl");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let one = said("u1", "user", 1, "the refund webhook fires twice");
+    let two = said("a1", "assistant", 2, "the idempotency key is missing");
+    let three = said("u2", "user", 3, "add a unique index");
+    let mut store = Store::open_in_memory().unwrap();
+    let whole = [
+        "the refund webhook fires twice",
+        "the idempotency key is missing",
+        "add a unique index",
+    ];
+    for left in [
+        String::new(),
+        one.clone(),
+        format!("{one}{}", &two[..40]),
+        two.clone(),
+    ] {
+        for incremental in [true, false] {
+            std::fs::write(&file, format!("{one}{two}{three}")).unwrap();
+            index_all(&mut store, dir.path(), false).unwrap();
+            assert_eq!(texts(&store), whole);
+            std::fs::write(&file, &left).unwrap();
+            index_all(&mut store, dir.path(), incremental).unwrap();
+            assert_eq!(texts(&store), whole, "left: {left}");
+        }
+    }
+    assert!(finds(&store, "idempotency"));
+    let title = |store: &Store| store.find_sessions("s1", 1).unwrap()[0].title.clone();
+    assert_eq!(title(&store), whole[0]);
+
+    // Written on: the new lines join what was kept, on every later run.
+    let four = said("u3", "user", 9, "now the invoices");
+    std::fs::write(&file, &four).unwrap();
+    index_all(&mut store, dir.path(), true).unwrap();
+    let five = said("a3", "assistant", 10, "the invoices are numbered");
+    std::fs::write(&file, format!("{four}{five}")).unwrap();
+    index_all(&mut store, dir.path(), true).unwrap();
+    let all = [
+        &whole[..],
+        &["now the invoices", "the invoices are numbered"],
+    ]
+    .concat();
+    assert_eq!(texts(&store), all);
+    assert!(finds(&store, "invoices") && finds(&store, "refund"));
+    assert_eq!(title(&store), whole[0]);
+
+    // A title among the lines that are left may be older than the known one.
+    let named = |t: &str| format!("{{\"type\":\"ai-title\",\"aiTitle\":\"{t}\"}}\n");
+    let (old, new) = (named("Refunds"), named("Refunds and invoices"));
+    std::fs::write(&file, format!("{one}{old}{two}{new}")).unwrap();
+    index_all(&mut store, dir.path(), true).unwrap();
+    assert_eq!(title(&store), "Refunds and invoices");
+    std::fs::write(&file, format!("{one}{old}")).unwrap();
+    index_all(&mut store, dir.path(), true).unwrap();
+    assert_eq!(title(&store), "Refunds and invoices");
+    let six = said("u4", "user", 20, "and the receipts");
+    std::fs::write(&file, format!("{six}{}", named("Receipts"))).unwrap();
+    index_all(&mut store, dir.path(), true).unwrap();
+    assert_eq!(title(&store), "Receipts");
+    store.fts_integrity_check().unwrap();
+    assert_eq!(store.foreign_key_violations().unwrap(), 0);
+}
+
+/// The next parser reads every file again: it must not drop what only the index
+/// still has.
+#[test]
+fn kept_messages_outlive_a_parser_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("-work-shop/s1.jsonl");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let db = dir.path().join("index.db");
+    let mut store = Store::open(&db).unwrap();
+    std::fs::write(&file, said("u1", "user", 1, "the refund webhook")).unwrap();
+    index_all(&mut store, dir.path(), true).unwrap();
+    std::fs::write(&file, "").unwrap();
+    index_all(&mut store, dir.path(), true).unwrap();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE session_files SET parser_version=1", [])
+        .unwrap();
+    index_all(&mut store, dir.path(), false).unwrap();
+    assert_eq!(texts(&store), ["the refund webhook"]);
+}
+
+#[test]
+fn a_transcript_that_grows_or_is_edited_in_place_is_read_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("-work-shop/s1.jsonl");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let one = said("u1", "user", 1, "the token is hunter2secret");
+    let mut store = Store::open_in_memory().unwrap();
+    std::fs::write(&file, &one).unwrap();
+    index_all(&mut store, dir.path(), true).unwrap();
+    let two = said("a1", "assistant", 2, "noted");
+    std::fs::write(&file, format!("{one}{two}")).unwrap();
+    index_all(&mut store, dir.path(), true).unwrap();
+    assert_eq!(texts(&store), ["the token is hunter2secret", "noted"]);
+    // A secret taken out of its line leaves the index too.
+    let clean = said("u1", "user", 1, "the token is x");
+    std::fs::write(&file, format!("{clean}{two}")).unwrap();
+    index_all(&mut store, dir.path(), true).unwrap();
+    assert_eq!(texts(&store), ["the token is x", "noted"]);
+    assert!(!finds(&store, "hunter2secret"));
+}
+
+#[test]
+fn a_codex_rollout_that_shrinks_keeps_what_was_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir
+        .path()
+        .join("rollout-2026-10-02T09-00-00-01a207e2-6533-7582-b3be-0b5d71362256.jsonl");
+    let meta = "{\"timestamp\":\"2026-10-02T09:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"session_id\":\"s1\",\"cwd\":\"/work/shop\"}}\n";
+    let line = |min: u32, role: &str, text: &str| {
+        // No id, as some versions of Codex write it.
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "timestamp": format!("2026-10-02T09:{min:02}:00.000Z"), "type": "event_msg",
+                "payload": { "type": "item_completed", "item": {
+                    "type": role, "content": [{ "type": "text", "text": text }] } },
+            })
+        )
+    };
+    let (one, two) = (
+        line(1, "UserMessage", "compare the queues"),
+        line(2, "AgentMessage", "postgres is enough"),
+    );
+    let mut store = Store::open_in_memory().unwrap();
+    std::fs::write(&file, format!("{meta}{one}{two}")).unwrap();
+    index_codex(&mut store, dir.path(), true).unwrap();
+    assert_eq!(texts(&store), ["compare the queues", "postgres is enough"]);
+    std::fs::write(&file, "").unwrap();
+    index_codex(&mut store, dir.path(), true).unwrap();
+    assert_eq!(texts(&store), ["compare the queues", "postgres is enough"]);
+    let s = &store.find_sessions("", 5).unwrap()[0];
+    assert_eq!(
+        (s.session_id.as_str(), s.title.as_str()),
+        ("s1", "compare the queues")
+    );
+    std::fs::write(&file, line(5, "UserMessage", "and redis")).unwrap();
+    index_codex(&mut store, dir.path(), true).unwrap();
+    assert_eq!(
+        texts(&store),
+        ["compare the queues", "postgres is enough", "and redis"]
+    );
+}
+
+/// Codex first writes what was said as plain items, then as finished ones, and
+/// the parser takes those instead: nothing was lost.
+#[test]
+fn a_codex_rollout_that_gets_its_finished_items_has_no_message_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("rollout-x.jsonl");
+    let first = "{\"timestamp\":\"2026-10-02T09:00:01.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"compare the queues\"}]}}\n";
+    let done = "{\"timestamp\":\"2026-10-02T09:00:02.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"UserMessage\",\"id\":\"i1\",\"content\":[{\"type\":\"text\",\"text\":\"compare the queues\"}]}}}\n";
+    let mut store = Store::open_in_memory().unwrap();
+    std::fs::write(&file, first).unwrap();
+    index_codex(&mut store, dir.path(), true).unwrap();
+    assert_eq!(texts(&store), ["compare the queues"]);
+    std::fs::write(&file, format!("{first}{done}")).unwrap();
+    index_codex(&mut store, dir.path(), true).unwrap();
+    assert_eq!(texts(&store), ["compare the queues"]);
+}
+
+#[test]
+fn a_codex_rollout_written_anew_or_edited_keeps_each_message_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("rollout-x.jsonl");
+    let line = |sec: u32, text: &str| {
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "timestamp": format!("2026-10-02T09:00:{sec:02}.000Z"), "type": "response_item",
+                "payload": { "type": "message", "role": "user",
+                    "content": [{ "type": "input_text", "text": text }] },
+            })
+        )
+    };
+    let mut store = Store::open_in_memory().unwrap();
+    let index = |store: &mut Store, text: String| {
+        std::fs::write(&file, text).unwrap();
+        index_codex(store, dir.path(), true).unwrap();
+    };
+    let two = line(2, "postgres is enough");
+    index(
+        &mut store,
+        format!("{}{two}", line(1, "the token is hunter2secret")),
+    );
+    // No id on the line: shorter words in it are still the same message.
+    index(&mut store, format!("{}{two}", line(1, "the token is x")));
+    assert_eq!(texts(&store), ["the token is x", "postgres is enough"]);
+    assert!(!finds(&store, "hunter2secret"));
+
+    // Emptied and, before wend looks again, longer than it was.
+    let long = "and redis ".repeat(60);
+    index(&mut store, line(9, &long));
+    assert_eq!(
+        texts(&store),
+        ["the token is x", "postgres is enough", long.trim()]
+    );
+    assert_eq!(
+        store.find_sessions("", 1).unwrap()[0].title,
+        "the token is x"
+    );
+}
+
+/// Also in a session with kept messages: the title is made of the same words.
+#[test]
+fn an_edited_first_prompt_leaves_the_title_of_a_cut_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("-work-shop/s1.jsonl");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let two = said("a1", "assistant", 2, "noted");
+    let mut store = Store::open_in_memory().unwrap();
+    let first = said("u1", "user", 1, "the token is hunter2secret");
+    std::fs::write(&file, format!("{first}{two}")).unwrap();
+    index_all(&mut store, dir.path(), true).unwrap();
+    std::fs::write(&file, said("u1", "user", 1, "the token is x")).unwrap();
+    index_all(&mut store, dir.path(), true).unwrap();
+    assert_eq!(texts(&store), ["the token is x", "noted"]);
+    assert_eq!(
+        store.find_sessions("s1", 1).unwrap()[0].title,
+        "the token is x"
+    );
+    assert!(!finds(&store, "hunter2secret"));
 }

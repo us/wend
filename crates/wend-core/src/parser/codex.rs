@@ -18,6 +18,9 @@ use std::path::Path;
 /// Parsed Codex rollout file: session identity plus ordered records.
 #[derive(Debug, Default)]
 pub struct CodexFile {
+    /// Messages in the file that `records` leaves out, because finished items
+    /// say the same.
+    pub superseded: Vec<Routed>,
     pub session_id: Option<String>,
     pub cwd: Option<String>,
     pub has_compaction: bool,
@@ -120,6 +123,7 @@ pub fn parse_codex_reader<R: BufRead>(reader: R) -> CodexFile {
     // Tool nodes are never duplicated by the fallback pass (it only produces
     // user/assistant messages), so they are always kept.
     out.records = if primary_has_conversation {
+        out.superseded = fallback.into_iter().map(|(_, r)| r).collect();
         primary
     } else {
         primary.into_iter().chain(fallback).collect()

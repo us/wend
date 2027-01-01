@@ -90,4 +90,8 @@ It replaces the binary with the newest release. `wend update --check` only repor
 
 ## Remove
 
-Delete the `wend` binary and the index file; `wend doctor` prints where the index is. If you use the plugin, `claude plugin uninstall wend@wend`; for Codex and opencode, delete `wend-why` and `wend-share` in `~/.agents/skills`. Your sessions are not touched.
+Delete the `wend` binary and the index file; `wend doctor` prints where the index is. If you use the plugin, `claude plugin uninstall wend@wend`; for Codex and opencode, delete `wend-why` and `wend-share` in `~/.agents/skills`. The transcripts your agents keep are not touched. Sessions an agent has already deleted, and messages gone from a transcript, are only in the index, so deleting it removes them for good.
+
+### One text
+
+wend keeps what it has read when a Claude Code or Codex transcript is emptied, cut or deleted. To take a text out, such as a password, change it inside its line of the transcript and run `wend index`; `wend search --local` shows whether it is gone. When it is still found, or the line or the file is no longer there, the way is to delete the index file and run `wend index` again, which also drops every other session whose transcript is gone.

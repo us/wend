@@ -33,6 +33,8 @@ pub struct AssembledSession {
     pub title: String,
     pub has_compaction: bool,
     pub messages: Vec<MessageRecord>,
+    /// Messages still in the file that `messages` leaves out on purpose.
+    pub superseded: Vec<MessageRecord>,
     pub boundaries: Vec<BoundaryRecord>,
     pub worktrees: Vec<WorktreeRecord>,
     pub bridges: Vec<BridgeRecord>,
@@ -157,6 +159,7 @@ pub fn assemble(
         title,
         has_compaction,
         messages,
+        superseded: Vec::new(),
         boundaries,
         worktrees,
         bridges,
@@ -168,7 +171,7 @@ pub fn assemble(
 /// The title a Claude Code message gives its session: its text on one line,
 /// capped, when the user typed it. Harness text, slash commands, a subagent's
 /// prompt and a message with no words of its own give none.
-fn typed_title(m: &MessageRecord) -> Option<String> {
+pub(crate) fn typed_title(m: &MessageRecord) -> Option<String> {
     if m.rec_type != "user" || m.is_meta || m.is_sidechain || m.is_compact_summary {
         return None;
     }
@@ -427,9 +430,9 @@ fn index_changed(
             .collect();
         for result in assembled {
             match result {
-                Ok(Some((session, skipped))) => {
+                Ok(Some((mut session, skipped))) => {
                     stats.parse_skipped_lines += skipped;
-                    store.replace_session(&session)?;
+                    store.update_session(&mut session)?;
                     stats.indexed += 1;
                 }
                 Ok(None) => stats.unreadable += 1,
@@ -516,16 +519,12 @@ pub fn assemble_codex(
     let mut messages = Vec::new();
     let mut first_ts: Option<i64> = None;
     let mut last_ts: Option<i64> = None;
-    let mut first_user_text: Option<String> = None;
 
     for (_line, rec) in parsed.records {
         if let Routed::Message(m) = rec {
             if let Some(ts) = m.ts {
                 first_ts = Some(first_ts.map_or(ts, |f: i64| f.min(ts)));
                 last_ts = Some(last_ts.map_or(ts, |l: i64| l.max(ts)));
-            }
-            if first_user_text.is_none() && m.rec_type == "user" && !m.fts_text.is_empty() {
-                first_user_text = Some(one_line(&m.fts_text, TITLE_CHARS));
             }
             messages.push(m);
         }
@@ -543,7 +542,16 @@ pub fn assemble_codex(
                 .map(|s| s.to_string_lossy().into_owned())
         })
         .or(fallback_name);
-    let title = first_user_text.clone().unwrap_or_default();
+    let ai_title = codex_title(&messages);
+    let title = ai_title.clone().unwrap_or_default();
+    let superseded = parsed
+        .superseded
+        .into_iter()
+        .filter_map(|r| match r {
+            Routed::Message(m) => Some(m),
+            _ => None,
+        })
+        .collect();
 
     AssembledSession {
         session_id,
@@ -554,17 +562,26 @@ pub fn assemble_codex(
         git_branch: None,
         first_ts,
         last_ts,
-        ai_title: first_user_text,
+        ai_title,
         custom_title: None,
         title,
         has_compaction: parsed.has_compaction,
         messages,
+        superseded,
         boundaries: Vec::new(),
         worktrees: Vec::new(),
         bridges: Vec::new(),
         file_mtime_ns: stat.mtime_ns,
         file_size: stat.size,
     }
+}
+
+/// The title of a Codex session: the first thing the user typed.
+pub(crate) fn codex_title(messages: &[MessageRecord]) -> Option<String> {
+    messages
+        .iter()
+        .find(|m| m.rec_type == "user" && !m.fts_text.is_empty())
+        .map(|m| one_line(&m.fts_text, TITLE_CHARS))
 }
 
 /// Index all Codex rollout logs under `sessions_dir` into `store`.
