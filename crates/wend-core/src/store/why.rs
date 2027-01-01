@@ -153,7 +153,7 @@ impl Store {
                 mended += tx.execute(
                     "UPDATE messages SET type=?3, subtype=?4, role=?5, content_json=?6,
                             text_for_fts=?7, is_meta=?8
-                     WHERE line_no=?2 AND type='attachment'
+                     WHERE line_no=?2 AND type='attachment' AND uuid IS ?9
                        AND session_fk IN (SELECT id FROM sessions WHERE file_path=?1)",
                     params![
                         path,
@@ -164,6 +164,7 @@ impl Store {
                         serde_json::to_string(&m.blocks).unwrap_or_default(),
                         m.fts_text,
                         is_meta(&text_of(&m.blocks)) as i64,
+                        m.uuid,
                     ],
                 )?;
             }
