@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.4](https://github.com/us/wend/compare/v0.7.3...v0.7.4) (2027-01-01)
+
+
+### Bug Fixes
+
+* never print a resume command that cannot work ([4496afc](https://github.com/us/wend/commit/4496afce0fc45c3e48b64a982715ad7f544555a5))
+
 ## [0.7.3](https://github.com/us/wend/compare/v0.7.2...v0.7.3) (2027-01-01)
 
 
