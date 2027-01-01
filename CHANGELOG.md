@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.3](https://github.com/us/wend/compare/v0.7.2...v0.7.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* print only typed messages in wend messages ([2dddb47](https://github.com/us/wend/commit/2dddb47364939dd46ca779d738781287b25bb4c0))
+
 ## [0.7.2](https://github.com/us/wend/compare/v0.7.1...v0.7.2) (2027-01-01)
 
 
