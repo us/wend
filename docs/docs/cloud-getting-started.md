@@ -84,7 +84,7 @@ Once you are logged in:
 - `wend show` and `wend resume` read from the cloud when the session is not on this machine.
 - `wend resume --cloud --cwd PATH ID` downloads a session and resumes it in a checkout you name, when the original directory does not exist here.
 
-To share sessions with other people, see [Teams and sharing](#teams-and-sharing). To free disk space, see [Offload](#offload).
+To share sessions with other people, see [Teams and sharing](#teams-and-sharing). For deleting local transcripts, see [Offload](#offload).
 
 ## Log out
 

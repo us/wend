@@ -1,6 +1,8 @@
 # Offload
 
-`wend offload` frees disk space. It deletes local transcripts that wend cloud already holds, and the cloud keeps its scrubbed copy. It needs a wend cloud login; see [wend cloud: getting started](#cloud-getting-started).
+`wend offload` is for freeing disk space. It deletes local transcripts whose copy in wend cloud is in a proven backup, and the cloud keeps that scrubbed copy. It needs a wend cloud login; see [wend cloud: getting started](#cloud-getting-started).
+
+**Today it deletes nothing.** Once a local transcript is gone, the cloud copy is the only one, so wend deletes a file only when the cloud says that this copy is in a backup that was restored as a test. wend cloud does not report that yet. Until it does, `wend offload` keeps every transcript and says how many it kept for this reason. Versions up to 0.7.6 do not ask for a backup: run `wend update` before you use the command.
 
 Because it deletes files, read this page before running it, and always start with a dry run.
 
@@ -20,6 +22,7 @@ wend deletes a file only when all of these hold:
 - it is a regular file with a single link, not a symlink;
 - it has not been modified for at least the number of days you gave;
 - the cloud has parsed its copy, and the cloud's record of the file matches what is on disk;
+- the cloud says that its copy is in a backup that passed a restore. `--yes` does not get around this;
 - a freshly scrubbed version of the file hashes to exactly what the cloud holds;
 - it does not contain lines inherited from a teammate's session. Those are kept, because the cloud copy has blanks where the teammate's turns were.
 
@@ -43,6 +46,6 @@ That downloads the session and prints the resume command. If the session's origi
 wend offload --older-than 90
 ```
 
-wend prints the same summary and asks you to type `yes`. In a script, pass `--yes`, and set `WEND_ALLOW_NONINTERACTIVE=1` for that command, since offload only runs from a terminal by default. Right before deleting, wend checks the cloud's record again, in case another device replaced or deleted a session in the meantime. Each deletion is written to a local log first, so a file that reappears at the same path later is recognized as a fragment and is never uploaded over the complete cloud copy.
+wend prints the same summary and asks you to type `yes`. In a script, pass `--yes`, and set `WEND_ALLOW_NONINTERACTIVE=1` for that command, since offload only runs from a terminal by default. Right before deleting, wend checks the cloud's record again, the backup included, in case another device replaced or deleted a session in the meantime. Each deletion is written to a local log first, so a file that reappears at the same path later is recognized as a fragment and is never uploaded over the complete cloud copy.
 
 When it finishes it reports how many transcripts it offloaded and how many megabytes it freed.

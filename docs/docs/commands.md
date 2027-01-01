@@ -29,7 +29,7 @@ wend cloud (optional):
   sync      Remove secrets from your sessions and upload them
   web       Open the web app, signed in
   devices   List your machines, add one, revoke one
-  offload   Delete local transcripts that wend cloud holds a copy of
+  offload   Delete local transcripts that wend cloud holds a proven backup of
   logout    Disconnect this machine and revoke its token
 
 Teams:
@@ -537,7 +537,7 @@ Options:
 See [Offload](#offload).
 
 ```text
-Delete local transcripts that wend cloud holds a copy of
+Delete local transcripts that wend cloud holds a proven backup of
 
 Usage: wend offload [OPTIONS] --older-than <OLDER_THAN>
 

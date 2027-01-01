@@ -20,7 +20,8 @@ wend search webhook retry     # find one by what was said
 wend reads `~/.claude/projects`, `~/.codex/sessions` and opencode's database and
 writes its own index to `~/.local/share/wend/index.db` (`0600`). It leaves your
 transcripts alone: the only command that deletes one is `wend offload`, after
-wend cloud holds a copy. Without a login, keyword search stays on your machine.
+wend cloud holds a copy with a proven backup, which it does not report yet, so
+it deletes nothing today. Without a login, keyword search stays on your machine.
 `wend update`, the optional semantic builds and the wend cloud commands use the
 network; [Privacy](https://usxperiments.com/wend/privacy/) lists every case.
 

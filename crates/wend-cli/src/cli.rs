@@ -476,7 +476,7 @@ pub enum Command {
         #[arg(long, hide = true)]
         background: bool,
     },
-    /// Delete local transcripts that wend cloud holds a copy of.
+    /// Delete local transcripts that wend cloud holds a proven backup of.
     Offload {
         /// Only transcripts untouched for at least this many days.
         #[arg(long)]
