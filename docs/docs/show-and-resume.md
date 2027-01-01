@@ -118,7 +118,7 @@ claude --resume b2c3d4e5-2222-4bbb-8bbb-000000000002
 
 This works in an interactive terminal, not with `claude -p`. For Codex and opencode, wend keeps the `cd` and prints a warning above the command.
 
-Claude Code deletes old transcripts. Such a session cannot be reopened, but wend still has its text if it read the session before. `wend resume` then says so, prints no command and ends with exit code 1:
+Claude Code deletes old transcripts. Such a session cannot be reopened, but wend still has its text if it read the session before. `wend resume` then says so, prints no command and ends with exit code 1. While you are logged in to wend cloud, it looks for a copy there first; `wend resume --local ID` asks only this machine:
 
 ```text
 error: the transcript of this session is no longer on disk, so Claude Code cannot reopen it
