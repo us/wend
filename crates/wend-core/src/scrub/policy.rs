@@ -10,13 +10,13 @@ pub(crate) fn is_sensitive(s: &str) -> bool {
     static CMD: OnceLock<Regex> = OnceLock::new();
     let path = PATH.get_or_init(|| {
         Regex::new(
-            r#"(?i)(?:^|[\s/'"=:(`*{,])(?:\.env(?:\.[\w.-]+)?|\.envrc|[\w.-]*\.pem|[\w.-]*\.key|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|credentials[\w.-]*|\.netrc|\.npmrc|\.pypirc|\.git-credentials|[\w.-]*\.tfvars|kubeconfig)(?:$|[\s'";|&)>,`}])|\.aws/|\.kube/config|\.config/gh/hosts\.ya?ml"#,
+            r#"(?i)(?:^|[\s/'"=:(`*{,])(?:\.env(?:\.[\w.-]+)?|\.envrc|[\w.-]*\.pem|[\w.-]*\.key|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|credentials[\w.-]*|\.netrc|\.npmrc|\.pypirc|\.git-credentials|[\w.-]*\.tfvars|kubeconfig)(?:$|[\s'";|&)<>,`}])|\.aws/|\.kube/config|\.config/gh/hosts\.ya?ml"#,
         )
         .expect("sensitive path pattern must compile")
     });
     let cmd = CMD.get_or_init(|| {
         Regex::new(
-            r"(?:^|[\s;&|(`])(?:printenv\b|env\s*(?:$|[;&|)])|gh\s+auth\s+token|aws\s+configure\s+export-credentials|docker\s+compose\s+config|docker-compose\s+config|terraform\s+output|vercel\s+env\s+pull|heroku\s+config|kubectl\s+get\s+secrets?)",
+            r"(?:^|[\s;&|(`])(?:printenv\b|env\s*(?:$|[;&|)<])|gh\s+auth\s+token|aws\s+configure\s+export-credentials|docker\s+compose\s+config|docker-compose\s+config|terraform\s+output|vercel\s+env\s+pull|heroku\s+config|kubectl\s+get\s+secrets?)",
         )
         .expect("sensitive command pattern must compile")
     });
@@ -112,6 +112,8 @@ mod tests {
         for s in [
             "/repo/.env",
             "cat .env.local",
+            "cat .env<<<x",
+            "env <<EOF",
             "/home/u/.ssh/id_ed25519",
             "server.pem",
             "~/.aws/credentials",

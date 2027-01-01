@@ -433,6 +433,7 @@ fn heredoc_into_env_is_blanked() {
         "cat <<'EOF' > .env\nSESSION=plainvalue12\nEOF",
         "cat <<EOF | tee .env\nSESSION=plainvalue12\nEOF",
         "sed -i 's/^SESSION=.*/SESSION=plainvalue12/' .env",
+        "sed -E --in-place=.bak 's/^SESSION=.*/SESSION=plainvalue12/' .env",
     ] {
         let (out, _) = Scrubber::new(Format::Claude)
             .line(&line(json!({"type":"assistant","message":{"content":[
@@ -556,6 +557,11 @@ fn changes_noticed_in_a_secrets_file_are_dropped() {
         ] {
             let (out, _) = Scrubber::new(Format::Claude).line(&line(v));
             assert_eq!(out.contains("PLAIN=visible"), kept, "{out}");
+            // Still a list: the session has to open again.
+            assert!(
+                !out.contains("hunks") || out.contains("\"hunks\":["),
+                "{out}"
+            );
         }
     }
 }

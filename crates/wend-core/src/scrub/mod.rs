@@ -166,7 +166,7 @@ impl Targets {
             head.contains('>')
                 || c.contains("<<")
                 || head.contains("tee ")
-                || head.contains("sed -i")
+                || (head.contains("sed ") && (head.contains(" -i") || head.contains(" --in-place")))
         })
     }
 
@@ -742,8 +742,17 @@ fn blank_fields(obj: &mut Map<String, Value>, fields: &[&str], tag: &str) -> boo
     for f in fields {
         if let Some(slot) = obj.get_mut(*f) {
             // Already dropped (by this or another rule): leave it.
-            if !slot.as_str().is_some_and(|v| v.starts_with("[DROPPED:")) {
-                *slot = Value::String(tag.into());
+            if slot.as_str().is_some_and(|v| v.starts_with("[DROPPED:")) {
+                continue;
+            }
+            // Claude Code goes through these lists when it shows the session.
+            let blank = if matches!(*f, "hunks" | "structuredPatch") {
+                Value::Array(Vec::new())
+            } else {
+                Value::String(tag.into())
+            };
+            if *slot != blank {
+                *slot = blank;
                 changed = true;
             }
         }
