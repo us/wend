@@ -34,13 +34,16 @@ wend search webhook retry
 ```
 
 ```text
-1. [claude|payments-api] Idempotent Stripe webhook handler · a1b2c3d4-1111-4aaa-8aaa-000000000001
-    make the stripe [webhook] idempotent, a [retried] delivery must never charge twice
-2. [claude|services] Add a retry budget · d4e5f6a7-4444-4ddd-8ddd-000000000004
+1. 2h ago  [claude|payments-api] Idempotent Stripe webhook handler ·
+    a1b2c3d4-1111-4aaa-8aaa-000000000001
+    make the stripe [webhook] idempotent, a [retried] delivery must never charge
+    twice
+2. 1d ago  [claude|services] Add a retry budget ·
+    d4e5f6a7-4444-4ddd-8ddd-000000000004
     Seven [retries] with a 250 ms backoff keeps us under the provider…
 ```
 
-Each hit shows the tool and project in brackets, the session title, the full session id, and a snippet with the matching words marked. A short id prefix such as `a1b2` is enough in every other command.
+Each hit shows how long ago the session was, the tool and project in brackets, the session title, the full session id, and a snippet with the matching words marked. A short id prefix such as `a1b2` is enough in every other command.
 
 ## What it does
 

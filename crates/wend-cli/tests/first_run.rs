@@ -155,6 +155,118 @@ fn a_second_machine_logs_in_to_the_server_it_names() {
     assert!(seen.lock().unwrap()[0].body.contains("wend_enr_x"));
 }
 
+/// People remember roughly when something was, so a hit says it; the lines
+/// fit a terminal of 80 columns and an id is never cut.
+#[test]
+fn a_hit_shows_when_the_session_was() {
+    let home = tempfile::tempdir().unwrap();
+    let title = "retry the webhook with a backoff that grows after every failed try";
+    session(home.path(), ONE, title);
+    let days = {
+        // 2026-06-10T10:00:00Z, the time `session` writes.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        (now.as_secs() - 1_781_085_600) / 86_400
+    };
+    for args in [&["search", "webhook"][..], &["search", "webhook", "--live"]] {
+        let out = ok(home.path(), args);
+        let start = format!("1. {days}d ago  [claude|payments] retry the webhook");
+        assert!(out.starts_with(&start), "{args:?}: {out}");
+        assert!(out.contains(ONE), "{args:?}: {out}");
+        assert!(out.lines().all(|l| l.chars().count() <= 80), "{out}");
+    }
+    let json: serde_json::Value =
+        serde_json::from_str(&ok(home.path(), &["search", "webhook", "--json"])).unwrap();
+    assert_eq!(json[0]["title"], title);
+}
+
+#[test]
+fn a_miss_says_where_it_looked_and_what_to_try() {
+    let home = tempfile::tempdir().unwrap();
+    session(home.path(), ONE, "retry the webhook with a backoff");
+    session(home.path(), TWO, "webhook signature is wrong");
+    let out = ok(home.path(), &["search", "zebrafinch"]);
+    assert!(
+        out.starts_with("no matches for \"zebrafinch\" in 2 sessions\n"),
+        "{out}"
+    );
+    assert!(out.contains("another word"), "{out}");
+    // A filter is the likelier reason, and only the ones given are named.
+    let narrowed = [
+        "search",
+        "webhook",
+        "--project",
+        "elsewhere",
+        "--since",
+        "1",
+    ];
+    for args in [&narrowed[..], &[&narrowed[..], &["--live"]].concat()] {
+        let out = ok(home.path(), args);
+        assert!(out.contains("without --project, --since"), "{out}");
+        assert!(!out.contains("--role"), "{out}");
+        assert!(!out.contains("2 sessions"), "a filter left some out: {out}");
+    }
+    // --semantic ignores --role, so leaving it out would not help.
+    let ignored = ["search", "zebrafinch", "--semantic", "--role", "user"];
+    assert!(!ok(home.path(), &ignored).contains("without"));
+    assert_eq!(
+        ok(home.path(), &["search", "zebrafinch", "--json"]).trim(),
+        "[]"
+    );
+}
+
+/// The cloud and a team print the same hit and the same miss.
+#[test]
+fn cloud_and_team_hits_show_their_age_too() {
+    let home = tempfile::tempdir().unwrap();
+    let hit = serde_json::json!({"session_id": ONE, "source": "codex", "project": "payments",
+        "title": "fix the retry", "line_no": 1, "snippet": "the [retry]", "rank": -1.0,
+        "last_ts": 0, "member": "a@example.com", "share": "payments"});
+    let search = |hits: serde_json::Value, args: &[&str]| {
+        let hits = serde_json::json!({ "hits": hits }).to_string();
+        let (server, _) = fake_server(vec![
+            ("GET /v1/status", r#"{"sessions":5,"last_sync_at":null}"#.into()),
+            ("GET /v1/search", hits.clone()),
+            ("GET /v1/teams/t1/search", hits),
+            (
+                "GET /v1/teams",
+                r#"{"me":"a@example.com","teams":[{"id":"t1","name":"core","role":"owner"}],"pending_for_me":[]}"#.into(),
+            ),
+        ]);
+        let out = Command::new(env!("CARGO_BIN_EXE_wend"))
+            .args(args)
+            .stdin(Stdio::null())
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("WEND_CREDENTIALS", home.path().join("credentials.json"))
+            .env("WEND_DB", home.path().join("index.db"))
+            .env("WEND_PROJECTS", home.path().join("projects"))
+            .env("WEND_CODEX_SESSIONS", home.path().join("codex"))
+            .env("WEND_OPENCODE_DB", home.path().join("none.db"))
+            .env("WEND_TOKEN", "t")
+            .env("WEND_SERVER", server)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for args in [
+        &["search", "retry"][..],
+        &["search", "retry", "--team=core"],
+    ] {
+        let out = search(serde_json::json!([hit]), args);
+        let line = out.lines().find(|l| l.starts_with("1. ")).unwrap();
+        assert!(
+            line.contains("d ago  [codex|payments] fix the retry"),
+            "{out}"
+        );
+        let out = search(serde_json::json!([]), args);
+        assert!(out.contains("no matches for \"retry\""), "{out}");
+        assert!(out.contains("another word"), "{out}");
+    }
+}
+
 /// Agents call wend in parallel, and each call updates the index.
 #[test]
 fn searches_at_the_same_time_all_update_the_index() {

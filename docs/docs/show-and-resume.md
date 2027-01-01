@@ -146,7 +146,8 @@ wend search invoice-export
 ```
 
 ```text
-1. [claude|payments-api] invoice-export · c3d4e5f6-3333-4ccc-8ccc-000000000003
+1. 3d ago  [claude|payments-api] invoice-export ·
+    c3d4e5f6-3333-4ccc-8ccc-000000000003
     [invoice-export]
 ```
 

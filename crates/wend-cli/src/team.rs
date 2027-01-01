@@ -1079,18 +1079,18 @@ pub fn search(
         hits.len()
     ));
     if hits.is_empty() {
-        say(&format!("no matches for {query:?}"));
+        say(&crate::no_matches(query, None, filters));
     }
     for (i, h) in hits.into_iter().enumerate() {
         let th: TeamHit = serde_json::from_value(h).context("unexpected team search reply")?;
         let h = &th.hit;
-        say(&format!(
-            "{}. [{}|{}] {} · {}",
-            i + 1,
-            h.source,
-            h.project,
-            title_or(&h.title),
-            h.session_id
+        say(&crate::hit_head(
+            i,
+            &h.source,
+            &h.project,
+            &h.title,
+            &h.session_id,
+            h.last_ts,
         ));
         say(&format!(
             "    by {} · share {}{}",
@@ -1098,7 +1098,7 @@ pub fn search(
             th.share,
             forked_note(&all, th.forked_from.as_ref())
         ));
-        say(&format!("    {}", h.snippet));
+        say(&crate::render::wrap("    ", 4, &h.snippet));
     }
     Ok(())
 }

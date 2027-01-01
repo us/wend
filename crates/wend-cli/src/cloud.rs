@@ -586,7 +586,12 @@ pub fn header(client: &Client) -> Result<String> {
     ))
 }
 
-pub(crate) fn human_age(secs: i64) -> String {
+/// How long before `now` (both ms since the epoch) something was.
+pub(crate) fn age(ts: Option<i64>, now: i64) -> String {
+    ts.map_or("no date".into(), |t| human_age((now - t) / 1000))
+}
+
+fn human_age(secs: i64) -> String {
     match secs {
         s if s < 90 => "just now".into(),
         s if s < 3600 => format!("{}m ago", s / 60),
