@@ -66,8 +66,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let current = env!("CARGO_PKG_VERSION");
     let (target, ext) = release_target().map_err(|e| anyhow::anyhow!("{e}"))?;
     let asset = format!("wend-{target}.{ext}");
-    let latest = fetch_latest(&asset)
-        .map_err(|detail| anyhow::anyhow!("wend update: cannot reach GitHub Releases: {detail}"))?;
+    let latest = fetch_latest(&asset).map_err(|detail| anyhow::anyhow!("wend update: {detail}"))?;
     if !is_newer_version(&latest.version, current) {
         println!("wend {current} is the newest release");
         return Ok(());
@@ -175,13 +174,38 @@ fn curl_api(url: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("curl is not installed or cannot run: {e}"))?;
     if !out.status.success() {
         let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if detail.is_empty() {
+        return Err(api_error(&if detail.is_empty() {
             format!("curl exited with {}", out.status)
         } else {
             detail
-        });
+        }));
     }
     Ok(out.stdout)
+}
+
+/// What to do about an API call that failed, from what curl said.
+fn api_error(detail: &str) -> String {
+    if ["error: 403", "error: 429"]
+        .iter()
+        .any(|e| detail.contains(e))
+    {
+        return format!(
+            "GitHub refused to answer ({detail}). Most likely this address used up the 60 requests \
+             an hour that GitHub allows without a token. Try again in an hour, set GITHUB_TOKEN, \
+             or install the newest release without the API: {}",
+            installer()
+        );
+    }
+    format!("cannot reach GitHub Releases: {detail}")
+}
+
+/// The command that installs the newest release. It does not use the API.
+fn installer() -> &'static str {
+    if cfg!(windows) {
+        "irm https://wend.usxperiments.com/install.ps1 | iex"
+    } else {
+        "curl -fsSL https://wend.usxperiments.com/install.sh | sh"
+    }
 }
 
 /// Run a command that reads `input` on its stdin and collect its output.
@@ -355,14 +379,10 @@ fn output_of(cmd: &mut Command) -> std::io::Result<std::process::Output> {
 /// The folder of the running wend is not ours to write, for example after an
 /// install with sudo. The installer picks one that is.
 fn cannot_write(exe: &Path, e: &std::io::Error) -> String {
-    let how = if cfg!(windows) {
-        "irm https://wend.usxperiments.com/install.ps1 | iex"
-    } else {
-        "curl -fsSL https://wend.usxperiments.com/install.sh | sh"
-    };
     format!(
-        "cannot write next to {}: {e}\nInstall the new version into a folder of yours: {how}",
-        exe.display()
+        "cannot write next to {}: {e}\nInstall the new version into a folder of yours: {}",
+        exe.display(),
+        installer()
     )
 }
 
@@ -423,7 +443,7 @@ fn sha256_of(archive: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fetch_latest_parsing, is_newer_version};
+    use super::{api_error, fetch_latest_parsing, installer, is_newer_version};
     #[cfg(unix)]
     use super::{install_to, Release};
 
@@ -453,6 +473,14 @@ mod tests {
             release.checksum_url,
             "https://example.invalid/wend.tgz.sha256"
         );
+    }
+
+    #[test]
+    fn a_refused_api_call_names_the_limit_and_the_installer() {
+        let said = api_error("curl: (22) The requested URL returned error: 403");
+        assert!(said.contains("60 requests") && said.contains(installer()));
+        let said = api_error("curl: (6) Could not resolve host: api.github.com");
+        assert!(said.starts_with("cannot reach GitHub Releases: curl: (6)"));
     }
 
     #[test]

@@ -56,7 +56,7 @@ wend update --check
 wend update
 ```
 
-`--check` reports the newest release and changes nothing. `wend update` installs it over the running binary. If it says it cannot reach GitHub Releases, check your network or proxy and try again, or download the archive from the [releases page](https://github.com/us/wend/releases). A command from these docs that your binary does not have usually means an older version; update, then check `wend --help`.
+`--check` reports the newest release and changes nothing. `wend update` installs it over the running binary. If it says it cannot reach GitHub Releases, check your network or proxy and try again, or download the archive from the [releases page](https://github.com/us/wend/releases). If it says that GitHub refused to answer, this address most likely used up the 60 requests an hour that GitHub allows without a token: try again in an hour, set `GITHUB_TOKEN`, or run the install command again, which does not need the API. A command from these docs that your binary does not have usually means an older version; update, then check `wend --help`.
 
 ## wend cloud
 
