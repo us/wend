@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.5](https://github.com/us/wend/compare/v0.7.4...v0.7.5) (2027-01-01)
+
+
+### Bug Fixes
+
+* keep messages a transcript has lost ([de0b613](https://github.com/us/wend/commit/de0b6132b74511cc73958e9504a46a824b2ae4db))
+
 ## [0.7.4](https://github.com/us/wend/compare/v0.7.3...v0.7.4) (2027-01-01)
 
 
