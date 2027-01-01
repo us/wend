@@ -94,7 +94,9 @@ top-1 19%, top-5 26%, top-10 45%, MRR 0.246, 146 ms median per `wend search`
 call (measured before a search also looked for new sessions). Before that change
 it required every term in one message and scored 0.000.
 
-Your numbers will differ. The harness is in `plans/`.
+Your numbers will differ. The backend comparison is described in
+[`plans/azure-embeddings.md`](plans/azure-embeddings.md); its queries and
+script are not in this repository.
 
 The Azure backend is inert until all three variables are set:
 
