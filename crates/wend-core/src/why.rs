@@ -115,12 +115,12 @@ pub fn is_meta_text(text: &str) -> bool {
 pub fn is_injected_text(t: &str) -> bool {
     const INJECTED: [&str; 5] = [
         "Another Claude session sent a message",
-        "Stop hook feedback",
+        "Stop hook feedback:",
         "Command running in background",
         "This session is being continued",
         "Caveat: The messages below were generated",
     ];
-    INJECTED.iter().any(|p| t.starts_with(p)) || t.contains("idle_notification")
+    INJECTED.iter().any(|p| t.starts_with(p)) || t.contains("\"type\":\"idle_notification\"")
 }
 
 /// `text` with the `<pasted_content>` tags Claude Code puts around a paste

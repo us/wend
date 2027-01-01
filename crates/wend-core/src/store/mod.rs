@@ -10,6 +10,7 @@ mod why;
 use crate::error::Result;
 use crate::index::AssembledSession;
 use crate::search::now_ms;
+use crate::why::{is_injected_text, is_meta_text};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
@@ -736,8 +737,10 @@ impl Store {
     /// Dump typed prose messages for one `role` across ALL sessions, in flow
     /// order (session by first activity, then line order). Same "real prompt"
     /// filter as [`Self::semantic_messages`], plus: no subagent turns
-    /// (`is_sidechain`) and no bracketed system/attachment markers (`[request
-    /// interrupted…]`, `[image: …]`). First block is text, no tool results /
+    /// (`is_sidechain`), no bracketed system/attachment markers (`[request
+    /// interrupted…]`, `[image: …]`), and nothing the program wrote into the
+    /// user turn (skill bodies, compaction summaries, hook output, messages of
+    /// other agents). First block is text, no tool results /
     /// system reminders (`<…>`) / slash commands (`/…`). `limit` caps the total;
     /// `None` dumps everything. `source` restricts to one agent product.
     /// `tail` returns the *last* `limit` messages (newest) instead of the
@@ -754,26 +757,20 @@ impl Store {
         } else {
             "ORDER BY s.first_ts, s.id, m.line_no"
         };
-        let limit_clause = if limit.is_some() { " LIMIT ?2" } else { "" };
-        // Positional params by hand: role ?1, LIMIT ?2 (when present), then the
-        // optional source filter takes the next free number.
-        let source_idx = if limit.is_some() { 3 } else { 2 };
-        let source_clause = if source.is_some() {
-            format!(" AND s.source_kind = ?{source_idx}")
-        } else {
-            String::new()
-        };
         let mut stmt = self.conn.prepare(&format!(
             "SELECT s.session_id, COALESCE(s.source_kind,'claude'), COALESCE(s.project_name,''), COALESCE(s.title,''),
                     m.ts, m.line_no, m.text_for_fts
              FROM messages m JOIN sessions s ON s.id = m.session_fk
-             WHERE m.role = ?1 AND m.text_for_fts <> '' AND m.is_sidechain = 0
+             WHERE m.role = ?1 AND (?2 IS NULL OR s.source_kind = ?2)
+               AND m.text_for_fts <> '' AND m.is_sidechain = 0
                AND m.content_json LIKE '[{{\"kind\":\"text\"%'
                AND m.text_for_fts NOT LIKE '<%' AND m.text_for_fts NOT LIKE '/%'
-               AND m.text_for_fts NOT LIKE '[%'{source_clause}
-             {order}{limit_clause}"
+               AND m.text_for_fts NOT LIKE '[%'
+               AND (m.role <> 'user'
+                    OR (COALESCE(m.is_meta,0) = 0 AND COALESCE(m.is_compact_summary,0) = 0))
+             {order}"
         ))?;
-        let map = |r: &rusqlite::Row| {
+        let rows = stmt.query_map(params![role, source], |r| {
             Ok(ProseMessage {
                 session_id: r.get(0)?,
                 source: r.get(1)?,
@@ -783,19 +780,16 @@ impl Store {
                 line_no: r.get(5)?,
                 text: r.get(6)?,
             })
-        };
-        let rows = match (limit, source) {
-            (Some(n), Some(source)) => stmt.query_map(params![role, n as i64, source], map)?,
-            (Some(n), None) => stmt.query_map(params![role, n as i64], map)?,
-            (None, Some(source)) => stmt.query_map(params![role, source], map)?,
-            (None, None) => stmt.query_map(params![role], map)?,
-        };
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
+        })?;
+        // The limit counts what is left, so it cannot be part of the query.
+        // `is_meta` by text too: rows of an old index may lack the mark.
+        let program = |t: &str| is_meta_text(t) || is_injected_text(t);
+        let typed = rows.filter(|m| role != "user" || !m.as_ref().is_ok_and(|m| program(&m.text)));
+        let mut out = typed
+            .take(limit.unwrap_or(usize::MAX))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         if tail {
-            // The query ran newest-first for the LIMIT; restore flow order.
+            // The query ran newest-first for the limit; restore flow order.
             out.reverse();
         }
         Ok(out)
