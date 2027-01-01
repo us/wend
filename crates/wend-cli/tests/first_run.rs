@@ -200,3 +200,56 @@ fn a_session_id_with_wide_characters_is_shortened_whole() {
     session(home.path(), "sessiönölçüm", "retry the webhook");
     assert!(ok(home.path(), &[]).contains("wend show sessiönö"));
 }
+
+#[test]
+fn a_deleted_transcript_is_read_not_resumed() {
+    let home = tempfile::tempdir().unwrap();
+    session(home.path(), ONE, "retry the webhook with a backoff");
+    ok(home.path(), &["index"]);
+    let path = format!("projects/-work-payments/{ONE}.jsonl");
+    std::fs::remove_file(home.path().join(path)).unwrap();
+    let out = run(home.path(), &["resume", "1111"]);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+    assert!(err.contains("wend show 11111111"), "{err}");
+    assert!(!err.contains("--cloud"), "{err}");
+    assert!(ok(home.path(), &["show", "1111"]).contains("with a backoff"));
+    // With a login the copy in the cloud is the other way back.
+    std::fs::write(home.path().join("credentials.json"), "{}").unwrap();
+    let err = error(home.path(), &["resume", "1111", "--local"]);
+    assert!(err.contains("wend resume --cloud 11111111"), "{err}");
+    assert!(err.contains("wend show --local 11111111"), "{err}");
+    assert!(ok(home.path(), &["show", "--local", "11111111"]).contains("with a backoff"));
+}
+
+#[test]
+fn a_moved_or_packed_transcript_is_not_called_gone() {
+    let home = tempfile::tempdir().unwrap();
+    session(home.path(), ONE, "retry the webhook with a backoff");
+    session(home.path(), TWO, "webhook signature is wrong");
+    ok(home.path(), &["index"]);
+    let projects = home.path().join("projects");
+    let from = projects.join(format!("-work-payments/{ONE}.jsonl"));
+    std::fs::create_dir_all(projects.join("-work-moved")).unwrap();
+    std::fs::rename(&from, projects.join(format!("-work-moved/{ONE}.jsonl"))).unwrap();
+    assert!(ok(home.path(), &["resume", ONE]).contains(ONE));
+    // Packed by hand: wend does not index the .gz, but it is there.
+    let plain = projects.join(format!("-work-payments/{TWO}.jsonl"));
+    std::fs::rename(&plain, plain.with_extension("jsonl.gz")).unwrap();
+    let out = run(home.path(), &["resume", TWO]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8(out.stderr).unwrap().contains("gunzip -k"));
+}
+
+#[test]
+fn a_gone_folder_leaves_no_cd_in_the_resume_command() {
+    let home = tempfile::tempdir().unwrap();
+    session(home.path(), ONE, "retry the webhook with a backoff");
+    let out = run(home.path(), &["resume", "1111"]);
+    assert!(out.status.success(), "{out:?}");
+    let line = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(line.trim(), format!("claude --resume {ONE}"));
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("/work/payments no longer exists"), "{err}");
+}

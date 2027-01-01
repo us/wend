@@ -25,7 +25,7 @@ No. Commands that read your sessions look for new and changed ones first. `wend 
 
 ## `wend resume` printed a command but nothing happened
 
-That is by design. `wend resume` only prints the command, so run it yourself. A running agent session cannot resume another session, which is also why the skills hand the command back to you. If the directory in the `cd` no longer exists, resume from another directory manually.
+That is by design. `wend resume` only prints the command, so run it yourself. A running agent session cannot resume another session, which is also why the skills hand the command back to you. If the session's directory no longer exists, a Claude Code session gets the command without the `cd`, to run in any directory; for Codex and opencode, resume from another directory manually.
 
 ## What is the difference between `--recovered` and `recap`?
 
