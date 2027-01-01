@@ -592,11 +592,11 @@ pub fn index_opencode(
     let total = std::cell::Cell::new(0usize);
     let exports = {
         let store = &*store;
-        let keep = |id: &str, updated: i64| {
+        let keep = |id: &str, updated: i64, size: i64| {
             total.set(total.get() + 1);
             let stat = FileStat {
                 mtime_ns: updated.saturating_mul(1_000_000),
-                size: 0,
+                size,
             };
             !incremental
                 || store
@@ -610,7 +610,9 @@ pub fn index_opencode(
     stats.files_seen = total.get();
     stats.skipped_unchanged = total.get() - exports.len();
     for e in exports {
-        store.replace_session(&opencode::parse_export(&e.bytes)?)?;
+        let mut session = opencode::parse_export(&e.bytes)?;
+        session.file_size = e.size;
+        store.replace_session(&session)?;
         stats.indexed += 1;
     }
     Ok(stats)

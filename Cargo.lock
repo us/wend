@@ -3254,6 +3254,7 @@ dependencies = [
  "flate2",
  "libc",
  "rayon",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
