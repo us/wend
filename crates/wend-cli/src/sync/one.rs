@@ -83,7 +83,7 @@ fn local(kind: Kind, id: &str) -> Result<Option<Candidate>> {
         let Some(db) = config::opencode_db_path()? else {
             return Ok(None);
         };
-        let exports = index::opencode::export_sessions(&db, &|i, _| i == id)?;
+        let exports = index::opencode::export_sessions(&db, &|i, _, _| i == id)?;
         return Ok(exports.into_iter().next().map(opencode_candidate));
     }
     let paths = match kind {

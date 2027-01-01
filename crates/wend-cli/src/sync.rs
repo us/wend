@@ -104,6 +104,15 @@ pub(crate) struct ManifestFile {
     cwd_missing: bool,
 }
 
+impl Candidate {
+    /// What it takes in memory while a batch is prepared. The size of an
+    /// opencode session is not in bytes; its export is at hand.
+    fn weight(&self) -> i64 {
+        let bytes = self.bytes.as_ref().map_or(self.size, |b| b.len() as i64);
+        bytes.max(1 << 20)
+    }
+}
+
 type Known<'a> = HashMap<&'a str, &'a ManifestFile>;
 
 fn known_files(m: &Manifest) -> Known<'_> {
@@ -151,22 +160,29 @@ fn gather_files(projects: &Path, codex: &Path) -> Result<(Vec<Candidate>, usize)
 
 /// opencode sessions changed since the manifest. With `export` false they are
 /// only counted (no message is read): used while the user has not consented.
-fn opencode_changed(known: &Known, export: bool) -> Result<(Vec<Candidate>, usize)> {
-    let Some(db) = config::opencode_db_path()? else {
+fn opencode_changed(
+    db: Option<&Path>,
+    known: &Known,
+    export: bool,
+) -> Result<(Vec<Candidate>, usize)> {
+    let Some(db) = db else {
         return Ok((Vec::new(), 0));
     };
     let changed = std::cell::Cell::new(0usize);
-    let keep = |id: &str, updated: i64| {
+    let keep = |id: &str, updated: i64, size: i64| {
         let key = index::opencode::opencode_file_path(id);
         let is_changed = known.get(key.as_str()).is_none_or(|m| {
-            m.mtime != updated.saturating_mul(1_000_000) || m.fingerprint_missing || m.cwd_missing
+            m.mtime != updated.saturating_mul(1_000_000)
+                || m.size != size
+                || m.fingerprint_missing
+                || m.cwd_missing
         });
         if is_changed {
             changed.set(changed.get() + 1);
         }
         is_changed && export
     };
-    let exports = index::opencode::export_sessions(&db, &keep)?;
+    let exports = index::opencode::export_sessions(db, &keep)?;
     let out = exports.into_iter().map(opencode_candidate).collect();
     Ok((out, changed.get()))
 }
@@ -176,7 +192,7 @@ fn opencode_candidate(e: index::opencode::Export) -> Candidate {
         key: index::opencode::opencode_file_path(&e.id),
         path: None,
         mtime: e.time_updated.saturating_mul(1_000_000),
-        size: 0,
+        size: e.size,
         bytes: Some(e.bytes),
         kind: Kind::Opencode,
     }
@@ -1193,7 +1209,8 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
     // opencode is exported (every message read) only once it may be uploaded
     // or the user asked for a dry run; otherwise its changes are only counted.
     let opencode_ok = consent.sources.contains(Kind::Opencode.name());
-    let (oc, oc_changed) = opencode_changed(&known, opencode_ok || dry_run)?;
+    let oc_db = config::opencode_db_path()?;
+    let (oc, oc_changed) = opencode_changed(oc_db.as_deref(), &known, opencode_ok || dry_run)?;
     work.extend(classify(oc, &known, &tombstoned, &offloaded, &mut s));
 
     // Consent: a source this device never agreed to upload is held back.
@@ -1223,7 +1240,7 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
                 .extend(pending.keys().map(|k| k.name().to_string()));
             save_consent(&consent)?;
             if pending.contains_key(&Kind::Opencode) && !opencode_ok {
-                let (oc, _) = opencode_changed(&known, true)?;
+                let (oc, _) = opencode_changed(oc_db.as_deref(), &known, true)?;
                 work.extend(classify(oc, &known, &tombstoned, &offloaded, &mut s));
             }
         }
@@ -1263,10 +1280,9 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
     while iter.peek().is_some() {
         let mut chunk: Vec<Candidate> = Vec::new();
         let mut budget = 0i64;
-        while let Some(c) =
-            iter.next_if(|c| chunk.is_empty() || budget + c.size.max(1 << 20) <= BATCH_BYTES)
+        while let Some(c) = iter.next_if(|c| chunk.is_empty() || budget + c.weight() <= BATCH_BYTES)
         {
-            budget += c.size.max(1 << 20);
+            budget += c.weight();
             chunk.push(c);
         }
         let prepared: Vec<(String, Result<Prepared>)> = chunk
@@ -3004,6 +3020,50 @@ mod tests {
         // Rows that have one get neither.
         let h = headers(&p, false);
         assert!(h.get("x-wend-cwd-checked").is_none() && h.get("x-wend-cwd").is_none());
+    }
+
+    #[test]
+    fn opencode_sessions_uploaded_without_their_part_rows_go_up_again_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE session_v2(id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER, time_compacting INTEGER);
+                 CREATE TABLE session_message(id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT);
+                 CREATE TABLE session_part(message_id TEXT, session_id TEXT, ordinal INTEGER, data TEXT);
+                 INSERT INTO session_v2 VALUES ('plain','/p','t',1,5,NULL), ('rows','/p','t',1,5,NULL);
+                 INSERT INTO session_message VALUES ('m','rows','assistant',1,2,'{\"content\":[]}');
+                 INSERT INTO session_part VALUES ('m','rows',0,'{\"type\":\"text\",\"text\":\"the answer\"}');",
+            )
+            .unwrap();
+        let entry = |id: &str, size| ManifestFile {
+            original_path: index::opencode::opencode_file_path(id),
+            received_hash: "h".into(),
+            mtime: 5_000_000,
+            size,
+            parse_state: "done".into(),
+            fingerprint_missing: false,
+            cwd_missing: false,
+        };
+        // An older wend sent both with size 0.
+        for (size, changed) in [(0, 1), (1, 0)] {
+            let (plain, rows) = (entry("plain", 0), entry("rows", size));
+            let known: Known = [&plain, &rows]
+                .into_iter()
+                .map(|f| (f.original_path.as_str(), f))
+                .collect();
+            let (out, n) = opencode_changed(Some(&db), &known, true).unwrap();
+            assert_eq!((out.len(), n), (changed, changed));
+            assert!(out.iter().all(|c| c.key.ends_with("rows") && c.size == 1));
+        }
+        // A batch counts the bytes of an export, not its rows.
+        let big = Candidate {
+            size: 1,
+            bytes: Some(vec![0; 3 << 20]),
+            ..cand("opencode:x", Kind::Opencode)
+        };
+        assert_eq!(big.weight(), 3 << 20);
     }
 
     #[test]

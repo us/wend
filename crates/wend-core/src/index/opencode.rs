@@ -12,6 +12,7 @@ use crate::index::AssembledSession;
 use crate::model::{Block, MessageRecord};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Synthetic `file_path` prefix for opencode sessions (they live in a
@@ -24,7 +25,7 @@ pub fn opencode_file_path(session_id: &str) -> String {
 /// opencode process is never disturbed). Sessions are returned oldest-first.
 /// This is export + parse, the same path a cloud upload takes.
 pub fn read_opencode_sessions(db_path: &Path) -> crate::error::Result<Vec<AssembledSession>> {
-    export_sessions(db_path, &|_, _| true)?
+    export_sessions(db_path, &|_, _, _| true)?
         .into_iter()
         .map(|e| parse_export(&e.bytes))
         .collect()
@@ -37,16 +38,19 @@ pub struct Export {
     pub id: String,
     /// Milliseconds since the epoch; changes whenever the session does.
     pub time_updated: i64,
+    /// How many `session_part` rows it has. Stands in for a file size, so a
+    /// session read before wend knew those rows counts as changed once.
+    pub size: i64,
     pub bytes: Vec<u8>,
 }
 
-/// Export the sessions `keep(id, time_updated)` accepts (callers skip
+/// Export the sessions `keep(id, time_updated, size)` accepts (callers skip
 /// unchanged ones before any message is read). Handles opencode's v1
 /// (`session`/`message`/`part`) and v2 (`session_v2`/`session_message`)
 /// schemas.
 pub fn export_sessions(
     db_path: &Path,
-    keep: &dyn Fn(&str, i64) -> bool,
+    keep: &dyn Fn(&str, i64, i64) -> bool,
 ) -> crate::error::Result<Vec<Export>> {
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     // During opencode's migration both schemas can hold sessions: read both,
@@ -72,13 +76,21 @@ pub fn export_sessions(
                 .map(|s| (s, false)),
         );
     }
+    let has_parts = has_table(&conn, "session_part")?;
     let mut out = Vec::new();
     for (s, v2) in sessions {
-        if !keep(&s.id, s.time_updated) {
+        // Counted before the messages are read: a part written in between
+        // makes the session count as changed next time, never as read.
+        let size = if v2 && has_parts {
+            part_count(&conn, &s.id)?
+        } else {
+            0
+        };
+        if !keep(&s.id, s.time_updated, size) {
             continue;
         }
         let messages = if v2 {
-            read_v2_messages(&conn, &s.id)?
+            read_v2_messages(&conn, &s.id, has_parts)?
         } else {
             read_messages(&conn, &s.id)?
         };
@@ -91,6 +103,7 @@ pub fn export_sessions(
         out.push(Export {
             id: s.id.clone(),
             time_updated: s.time_updated,
+            size,
             bytes,
         });
     }
@@ -142,10 +155,19 @@ fn has_table(conn: &Connection, name: &str) -> crate::error::Result<bool> {
 
 /// v2 messages: `session_message` rows ordered by `seq`; user rows carry
 /// `text`, assistant rows `content` blocks; system and idle rows are not
-/// transcript.
-fn read_v2_messages(conn: &Connection, session_id: &str) -> crate::error::Result<Vec<RawMessage>> {
+/// transcript. Since opencode 2.4.0 the blocks are `session_part` rows.
+fn read_v2_messages(
+    conn: &Connection,
+    session_id: &str,
+    has_parts: bool,
+) -> crate::error::Result<Vec<RawMessage>> {
+    let mut parts = if has_parts {
+        part_rows(conn, session_id)?
+    } else {
+        HashMap::new()
+    };
     let mut stmt = conn.prepare_cached(
-        "SELECT type, time_created, data FROM session_message
+        "SELECT type, time_created, data, id FROM session_message
          WHERE session_id=?1 AND type IN ('user','assistant') ORDER BY seq",
     )?;
     let rows = stmt.query_map([session_id], |r| {
@@ -153,33 +175,66 @@ fn read_v2_messages(conn: &Connection, session_id: &str) -> crate::error::Result
             r.get::<_, String>(0)?,
             r.get::<_, i64>(1)?,
             r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
         ))
     })?;
     let mut out = Vec::new();
     // A malformed row is skipped; it never drops the whole session.
-    for (role, ts, data) in rows.flatten() {
+    for (role, ts, data, id) in rows.flatten() {
         let v: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-        out.push(v2_message(role, ts, &v));
+        out.push(v2_message(
+            role,
+            ts,
+            &v,
+            parts.remove(&id).unwrap_or_default(),
+        ));
+    }
+    Ok(out)
+}
+
+fn part_count(conn: &Connection, session_id: &str) -> crate::error::Result<i64> {
+    Ok(conn
+        .prepare_cached("SELECT count(*) FROM session_part WHERE session_id=?1")?
+        .query_row([session_id], |r| r.get(0))?)
+}
+
+/// A session's `session_part` rows by message, in order.
+fn part_rows(
+    conn: &Connection,
+    session_id: &str,
+) -> crate::error::Result<HashMap<String, Vec<Value>>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT message_id, data FROM session_part WHERE session_id=?1 ORDER BY message_id, ordinal",
+    )?;
+    let rows = stmt.query_map([session_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut out: HashMap<String, Vec<Value>> = HashMap::new();
+    for (message, data) in rows.flatten() {
+        if let Ok(part) = serde_json::from_str(&data) {
+            out.entry(message).or_default().push(part);
+        }
     }
     Ok(out)
 }
 
 /// One v2 message as the shared `RawMessage`: a user message is its `text`,
-/// an assistant message its `content` blocks.
-fn v2_message(role: String, ts: i64, data: &Value) -> RawMessage {
+/// an assistant message its part rows, then its `content` blocks (opencode's
+/// own order; an older opencode can add content to a message that has rows).
+fn v2_message(role: String, ts: i64, data: &Value, mut parts: Vec<Value>) -> RawMessage {
     let time_created = data
         .get("time")
         .and_then(|t| t.get("created"))
         .and_then(Value::as_i64)
         .unwrap_or(ts);
-    let parts = match data.get("content").and_then(Value::as_array) {
-        Some(blocks) => blocks.clone(),
-        None => data
-            .get("text")
-            .and_then(Value::as_str)
-            .map(|t| vec![serde_json::json!({ "type": "text", "text": t })])
-            .unwrap_or_default(),
-    };
+    match data.get("content").and_then(Value::as_array) {
+        Some(blocks) => parts.extend(blocks.iter().cloned()),
+        None => parts.extend(
+            data.get("text")
+                .and_then(Value::as_str)
+                .map(|t| serde_json::json!({ "type": "text", "text": t })),
+        ),
+    }
     RawMessage {
         role,
         time_created,
@@ -574,14 +629,71 @@ mod tests {
         db
     }
 
+    /// The v2 session as opencode 2.4.0 and later write it: the parts of a
+    /// reply are `session_part` rows and the message's `content` is empty.
+    fn part_rows_db(dir: &Path) -> std::path::PathBuf {
+        let db = v2_db(dir);
+        let c = Connection::open(&db).unwrap();
+        c.execute_batch(
+            "CREATE TABLE session_part(message_id TEXT NOT NULL, session_id TEXT NOT NULL,
+                ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT,
+                time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL,
+                PRIMARY KEY(message_id, ordinal));
+             INSERT INTO session_message VALUES ('m4','ses_1','user',4,5,5,'{\"time\":{\"created\":5},\"text\":\"and the retries\"}');
+             INSERT INTO session_message VALUES ('m5','ses_1','assistant',5,6,6,'{\"time\":{\"created\":6},\"content\":[{\"type\":\"text\",\"text\":\"added by an older opencode\"}]}');
+             INSERT INTO session_part VALUES ('m5','ses_1',2,'text',NULL,6,6,'{\"type\":\"text\",\"text\":\"then a dead letter topic\"}');
+             INSERT INTO session_part VALUES ('m5','ses_1',0,'reasoning',NULL,6,6,'{\"type\":\"reasoning\",\"text\":\"hidden thought\"}');
+             INSERT INTO session_part VALUES ('m5','ses_1',1,'text',NULL,6,6,'{\"type\":\"text\",\"text\":\"three attempts first\"}');
+             INSERT INTO session_part VALUES ('m5','ses_1',3,'tool','t2',6,6,'{\"type\":\"tool\",\"id\":\"t2\",\"name\":\"grep\",\"state\":{}}');
+             INSERT INTO session_part VALUES ('m5','ses_1',4,'text',NULL,6,6,'not json');",
+        )
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn reads_replies_kept_as_part_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = read_opencode_sessions(&part_rows_db(dir.path())).unwrap();
+        let m = &sessions[0].messages;
+        assert_eq!(m.len(), 4);
+        // A message that still carries its content reads as before.
+        assert!(m[1].fts_text.contains("per-key order"));
+        assert_eq!(
+            m[3].fts_text,
+            "three attempts first\nthen a dead letter topic\ngrep\nadded by an older opencode"
+        );
+        assert!(matches!(m[3].blocks[0], Block::Thinking { .. }));
+        assert_eq!(m[3].role.as_deref(), Some("assistant"));
+    }
+
+    #[test]
+    fn a_session_indexed_without_its_part_rows_is_read_again_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = crate::store::Store::open_in_memory().unwrap();
+        let index = |store: &mut crate::store::Store, db: &Path| {
+            crate::index::index_opencode(store, Some(db), true)
+                .unwrap()
+                .indexed
+        };
+        // What an older wend recorded: the update time, and size 0.
+        let db = v2_db(dir.path());
+        assert_eq!(index(&mut store, &db), 1);
+        assert_eq!(index(&mut store, &db), 0, "no part rows: unchanged");
+        std::fs::remove_file(&db).unwrap();
+        let db = part_rows_db(dir.path());
+        assert_eq!(index(&mut store, &db), 1, "the update time is the same");
+        assert_eq!(index(&mut store, &db), 0);
+    }
+
     #[test]
     fn export_skips_unchanged_sessions_and_parses_back() {
         let dir = tempfile::tempdir().unwrap();
         let db = v2_db(dir.path());
-        let skip_all = export_sessions(&db, &|_, _| false).unwrap();
+        let skip_all = export_sessions(&db, &|_, _, _| false).unwrap();
         assert!(skip_all.is_empty(), "keep=false exports nothing");
         let seen = std::cell::RefCell::new(Vec::new());
-        let all = export_sessions(&db, &|id, updated| {
+        let all = export_sessions(&db, &|id, updated, _| {
             seen.borrow_mut().push((id.to_string(), updated));
             true
         })
