@@ -10,7 +10,7 @@ pub(crate) fn is_sensitive(s: &str) -> bool {
     static CMD: OnceLock<Regex> = OnceLock::new();
     let path = PATH.get_or_init(|| {
         Regex::new(
-            r#"(?i)(?:^|[\s/'"=:(])(?:\.env(?:\.[\w.-]+)?|\.envrc|[\w.-]*\.pem|[\w.-]*\.key|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|credentials[\w.-]*|\.netrc|\.npmrc|\.pypirc|\.git-credentials|[\w.-]*\.tfvars|kubeconfig)(?:$|[\s'";|&)>,])|\.aws/|\.kube/config|\.config/gh/hosts\.ya?ml"#,
+            r#"(?i)(?:^|[\s/'"=:(`*{,])(?:\.env(?:\.[\w.-]+)?|\.envrc|[\w.-]*\.pem|[\w.-]*\.key|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|credentials[\w.-]*|\.netrc|\.npmrc|\.pypirc|\.git-credentials|[\w.-]*\.tfvars|kubeconfig)(?:$|[\s'";|&)>,`}])|\.aws/|\.kube/config|\.config/gh/hosts\.ya?ml"#,
         )
         .expect("sensitive path pattern must compile")
     });

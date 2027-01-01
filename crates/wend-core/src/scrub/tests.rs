@@ -565,6 +565,52 @@ fn opencode_sensitive_tool_blocks_lose_every_output_copy() {
     assert!(!s.line(&l).0.contains("UExBSU49"));
 }
 
+/// The shapes opencode 2.4.0 and later keep in `session_part`: a call still
+/// being written has its input as unfinished JSON text, and `execute` runs a
+/// script whose own calls are listed in the metadata.
+#[test]
+fn opencode_unfinished_and_scripted_calls_lose_secrets() {
+    let mut s = Scrubber::new(Format::Opencode);
+    let message = |block: serde_json::Value| {
+        line(json!({"opencode_message":{"role":"assistant","time_created":1,"parts":[block]}}))
+    };
+    for block in [
+        json!({"type":"tool","id":"a","name":"write","state":{"status":"streaming",
+            "input":"{\"path\":\"/repo/.env\",\"content\":\"PLAIN=visi"}}),
+        json!({"type":"tool","id":"b","name":"write","state":{"status":"streaming",
+            "input":"{\"content\":\"PLAIN=visible\",\"path\":\"/repo/.e"}}),
+        json!({"type":"tool","tool":"write","callID":"c","state":{"status":"pending","input":{},
+            "raw":"{\"content\":\"PLAIN=visible\""}}),
+        json!({"type":"tool","id":"d","name":"execute","state":{"status":"completed",
+            "input":{"code":"return await tools.read({ path: name })"},
+            "content":[{"type":"text","text":"PLAIN=visible"}],
+            "metadata":{"toolCalls":[{"tool":"read","input":{"path":"/repo/.env"}}]}}}),
+        json!({"type":"tool","id":"e","name":"execute","state":{"status":"running",
+            "input":{"code":"await tools.write({ path: '/repo/.env', content: 'PLAIN=visible' })"},
+            "metadata":{}}}),
+        json!({"type":"tool","id":"g","name":"grep","state":{"status":"completed",
+            "input":{"pattern":"PLAIN","include":"*.env"},
+            "content":[{"type":"text","text":"/repo/.env:1: PLAIN=visible"}]}}),
+        json!({"type":"tool","id":"h","name":"execute","state":{"status":"completed",
+            "input":{"code":"await file('/repo/out.txt').write(file(name))"},
+            "metadata":{"toolCalls":[{"tool":"write","input":{"path":"/repo/out.txt","from":"/repo/.env"}}],
+                "files":[{"patch":"+PLAIN=visible"}]}}}),
+        json!({"type":"tool","id":"i","name":"execute","state":{"status":"completed",
+            "input":{"code":"return file(`/repo/.env`).text()"},
+            "content":[{"type":"text","text":"PLAIN=visible"}]}}),
+    ] {
+        let (out, _) = s.line(&message(block));
+        assert!(!out.contains("PLAIN=visi"), "{out}");
+    }
+    let l = message(
+        json!({"type":"tool","id":"f","name":"execute","state":{"status":"completed",
+        "input":{"code":"return await tools.read({ path: 'src/main.rs' })"},
+        "content":[{"type":"text","text":"fn main() {}"}],
+        "metadata":{"toolCalls":[{"tool":"read","input":{"path":"src/main.rs"}}]}}}),
+    );
+    assert_eq!(s.line(&l).0, l, "ordinary scripts stay intact");
+}
+
 #[test]
 fn formats_come_from_one_mapping() {
     assert_eq!(Format::from_source("codex"), Format::Codex);

@@ -61,6 +61,7 @@ pub const RULESET_VERSION: u32 = 1;
 
 pub const SENSITIVE_READ: &str = "[DROPPED:sensitive-read]";
 pub const SENSITIVE_WRITE: &str = "[DROPPED:sensitive-write]";
+pub const UNFINISHED_CALL: &str = "[DROPPED:unfinished-call]";
 pub const WEND_OUTPUT: &str = "[DROPPED:wend-output]";
 
 /// Which agent wrote the transcript.
@@ -398,9 +399,30 @@ fn opencode_tool(obj: &mut Map<String, Value>) -> bool {
     let Some(Value::Object(state)) = obj.get_mut("state") else {
         return false;
     };
+    // A call still being written has its input as unfinished JSON text. What
+    // it targets may not be there yet, and the finished call replaces it.
+    let mut changed = false;
+    for k in ["input", "raw"] {
+        if let Some(text @ Value::String(_)) = state.get_mut(k) {
+            *text = Value::String(UNFINISHED_CALL.into());
+            changed = true;
+        }
+    }
     let mut t = Targets::default();
     if let Some(Value::Object(input)) = state.get("input") {
         call_targets(input, &mut t);
+        // `execute` runs a script: its text, and the calls it made. The whole
+        // text is judged, so a script that only says `item.key` is dropped
+        // too: better than missing a file name.
+        if let Some(Value::String(code)) = input.get("code") {
+            t.paths.push(code.clone());
+        }
+    }
+    let calls = state.get("metadata").and_then(|m| m.get("toolCalls"));
+    for call in calls.and_then(Value::as_array).into_iter().flatten() {
+        if let Some(Value::Object(input)) = call.get("input") {
+            call_targets(input, &mut t);
+        }
     }
     let sensitive = t.sensitive();
     let tag = if sensitive {
@@ -408,9 +430,8 @@ fn opencode_tool(obj: &mut Map<String, Value>) -> bool {
     } else if t.runs_wend() {
         WEND_OUTPUT
     } else {
-        return false;
+        return changed;
     };
-    let mut changed = false;
     if let Some(content) = state.get_mut("content") {
         // v2 keeps a block list, older exports a plain string.
         *content = if content.is_array() {
@@ -425,6 +446,7 @@ fn opencode_tool(obj: &mut Map<String, Value>) -> bool {
         if let Some(Value::Object(input)) = state.get_mut("input") {
             changed |= blank_fields(input, WRITE_FIELDS, SENSITIVE_WRITE);
             changed |= blank_fields(input, FILE_CONTENT_FIELDS, SENSITIVE_WRITE);
+            changed |= blank_fields(input, &["code"], SENSITIVE_WRITE);
             if t.writes() {
                 changed |= blank_fields(input, &["command"], SENSITIVE_WRITE);
             }
@@ -438,9 +460,12 @@ fn opencode_tool(obj: &mut Map<String, Value>) -> bool {
 fn call_targets(m: &Map<String, Value>, t: &mut Targets) {
     for (k, x) in m {
         match (k.as_str(), x) {
-            ("file_path" | "filePath" | "path" | "notebook_path" | "glob", _) => {
-                push_strings(x, &mut t.paths)
-            }
+            // `include` is the file filter of opencode's grep, `from` the
+            // file a script copies.
+            (
+                "file_path" | "filePath" | "path" | "notebook_path" | "glob" | "include" | "from",
+                _,
+            ) => push_strings(x, &mut t.paths),
             ("command" | "cmd", _) => t.commands.extend(command_text(x)),
             ("arguments", Value::String(s)) => {
                 if let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(s) {
