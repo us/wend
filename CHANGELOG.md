@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.7.6](https://github.com/us/wend/compare/v0.7.5...v0.7.6) (2027-01-01)
+
+
+### Bug Fixes
+
+* credit a line to its writer, not to whoever wrote it before ([1abc22c](https://github.com/us/wend/commit/1abc22c05af695ef53b9cd438260e1957ace98b1))
+* find sessions where CLAUDE_CONFIG_DIR and CODEX_HOME put them ([3f8506b](https://github.com/us/wend/commit/3f8506b84c3cdd9c62581d58ed745511f68e4f02))
+* show when a found session was and help after a miss ([5ff13a0](https://github.com/us/wend/commit/5ff13a0b95a2437a89e0bf619a35d636922a2181))
+* **update:** install only a download that could be checked ([fb7945f](https://github.com/us/wend/commit/fb7945fb4a35de7caaefb8b8a1f9fe4b6304af43))
+
 ## [0.7.5](https://github.com/us/wend/compare/v0.7.4...v0.7.5) (2027-01-01)
 
 
