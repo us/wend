@@ -19,6 +19,8 @@ git blame: Ada, 2026-11-01 (commit 03921f5067)
 
 The directory prefix in the `edited:` line is shortened here, since it depends on where the sample repository was. The answer has four parts: the session that wrote the line, the message that asked for it, what the agent said before the edit, and the plain `git blame` author and commit as a cross-check.
 
+When that message was only a short go-ahead, or was typed while the agent was already working, an `earlier:` line above it shows the request before it.
+
 ## How it works
 
 `git blame` finds the commit that last touched the line. wend then takes the lines that commit added around your target, at most 200, and compares them with the edits Claude Code made in your sessions (the `Edit` and `Write` tool calls). A session counts as the writer only when it wrote the same lines in this repository before the commit.

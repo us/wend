@@ -514,3 +514,109 @@ fn an_unreadable_transcript_never_hangs_the_meta_backfill() {
         .unwrap();
     assert_eq!(user_version(&db), 8);
 }
+
+const ASIDE: &str = "and please use the zebrafinch queue for that";
+
+/// A message typed while the agent works, as Claude Code stores it.
+fn mid_turn(sid: &str, i: i64, text: &str) -> Value {
+    json!({"type":"attachment","uuid":format!("q{i}"),"timestamp":ts(i),"cwd":"/w/p","sessionId":sid,
+           "attachment":{"type":"queued_command","commandMode":"prompt","prompt":text,
+                         "origin":{"kind":"human"}}})
+}
+
+/// A long request, a message typed mid-turn, a go-ahead, another one typed
+/// mid-turn, then the edit.
+fn steered_session(projects: &Path) -> PathBuf {
+    let sid = "bbbb1111-0000-4000-8000-000000000001";
+    write_session(
+        projects,
+        sid,
+        &[
+            user(sid, 1, json!("please make the fetcher retry with backoff")),
+            mid_turn(sid, 2, "the logs are in the other folder, by the way"),
+            user(sid, 3, json!("go")),
+            mid_turn(sid, 4, ASIDE),
+            assistant(
+                sid,
+                5,
+                json!([edit_call("t1", "/w/p/src/fetch.rs", FETCH, RETRY)]),
+            ),
+            user(sid, 6, ok("t1")),
+        ],
+    )
+}
+
+fn assert_steered(store: &Store) {
+    let hits = store
+        .why(&query(&[RETRY], RETRY), &SearchFilters::default(), &|_| {
+            false
+        })
+        .unwrap();
+    let hit = hits.iter().find(|h| h.session_id.starts_with("bbbb"));
+    let hit = hit.expect("the steered session");
+    assert_eq!(hit.ask.as_deref(), Some(ASIDE));
+    assert_eq!(
+        hit.context.as_deref(),
+        Some("please make the fetcher retry with backoff"),
+        "an aside never hides the request"
+    );
+}
+
+#[test]
+fn why_shows_a_message_typed_mid_turn_and_the_request_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    steered_session(dir.path());
+    let mut store = Store::open(&dir.path().join("index.db")).unwrap();
+    index_all(&mut store, dir.path(), false).unwrap();
+    assert_steered(&store);
+}
+
+#[test]
+fn messages_typed_mid_turn_are_mended_in_an_older_index_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let steered = steered_session(dir.path());
+    let plain = retry_session(dir.path());
+    let db = dir.path().join("index.db");
+    let mut store = Store::open(&db).unwrap();
+    index_all(&mut store, dir.path(), false).unwrap();
+    // As parser 3 left it, and one file that is gone.
+    let raw = rusqlite::Connection::open(&db).unwrap();
+    raw.execute_batch(
+        "UPDATE messages SET type='attachment', role=NULL, subtype=NULL, is_meta=1,
+                content_json='[]', text_for_fts='' WHERE subtype='queued_command';
+         UPDATE session_files SET parser_version=3;
+         INSERT INTO session_files(path, source_kind, mtime_ns, size, parser_version)
+                VALUES ('/gone.jsonl','claude',1,1,2);",
+    )
+    .unwrap();
+    let ids = || -> Vec<i64> {
+        raw.prepare("SELECT id FROM messages ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let version = |path: &str| -> i64 {
+        raw.query_row(
+            "SELECT parser_version FROM session_files WHERE path=?1",
+            [path],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let before = ids();
+    assert_eq!(store.backfill_typed().unwrap(), 2);
+    assert_steered(&store);
+    assert_eq!(ids(), before, "rows keep their ids, so chunks stay");
+    store.fts_integrity_check().unwrap();
+    let found = store
+        .list_prose_messages("user", None, None, false)
+        .unwrap();
+    assert!(found.iter().any(|m| m.text == ASIDE));
+    for p in [&steered, &plain] {
+        assert_eq!(version(&p.to_string_lossy()), 4);
+    }
+    assert_eq!(version("/gone.jsonl"), 2, "not read, so not done");
+    assert_eq!(store.backfill_typed().unwrap(), 0);
+}

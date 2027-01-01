@@ -47,6 +47,10 @@ pub fn update(store: &mut Store, incremental: bool) -> Result<IndexStats> {
     if filled > 0 {
         tracing::info!(sessions = filled, "edit spans filled");
     }
+    // Messages typed while the agent worked, dropped by older parsers; once.
+    store
+        .backfill_typed()
+        .context("reading messages typed while the agent worked")?;
     Ok(stats)
 }
 
