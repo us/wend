@@ -30,7 +30,8 @@ record.
    teammate's hit add `--team <team>` and `--member <email>` from the hit.
    Add `--tools` only when the user asks for tool output.
 4. Answer with each claim's session id, who it was (the member's email, or
-   "you") and the date, quoting the message that asked for the change.
+   "you") and the date, quoting the message that asked for the change. When a hit has a
+   `context`, that is usually the request, and its `ask` a go-ahead or an aside.
 
 ## Rules
 - No record: say "no session in wend explains this" and stop. Never guess

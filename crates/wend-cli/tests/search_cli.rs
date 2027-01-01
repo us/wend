@@ -60,3 +60,41 @@ fn semantic_search_without_embeddings_applies_every_filter() {
     assert_eq!(hits(&["--source", "codex"]), 0, "another source");
     assert_eq!(hits(&["--since", "1"]), 0, "the fixture ended 2026-06-10");
 }
+
+/// An index that 0.7.1 wrote lacks the text of messages typed while the agent
+/// worked. The next command that reads it puts them in.
+#[test]
+fn a_message_typed_mid_turn_shows_in_an_older_index_too() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = home.path().join("projects/-w-p");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(home.path().join("codex")).unwrap();
+    let lines = [
+        r#"{"type":"user","uuid":"u1","timestamp":"2026-12-01T10:00:00Z","message":{"role":"user","content":"make the queue keep order"}}"#,
+        r#"{"type":"assistant","uuid":"a1","timestamp":"2026-12-01T10:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"Looking at the broker."}]}}"#,
+        r#"{"type":"attachment","uuid":"q1","timestamp":"2026-12-01T10:00:02Z","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":"mind the zebrafinch topic"}}"#,
+        r#"{"type":"assistant","uuid":"a2","timestamp":"2026-12-01T10:00:03Z","message":{"role":"assistant","content":[{"type":"text","text":"Order is kept per key."}]}}"#,
+    ];
+    std::fs::write(proj.join("s1.jsonl"), lines.join("\n") + "\n").unwrap();
+    wend(home.path(), &["index"]);
+    rusqlite::Connection::open(home.path().join("index.db"))
+        .unwrap()
+        .execute_batch(
+            "UPDATE messages SET type='attachment', role=NULL, subtype=NULL, is_meta=1,
+                    content_json='[]', text_for_fts='' WHERE subtype='queued_command';
+             UPDATE session_files SET parser_version=3;",
+        )
+        .unwrap();
+
+    let found = wend(home.path(), &["search", "zebrafinch", "--json"]);
+    assert!(found.contains("s1"), "{found}");
+    let shown = wend(home.path(), &["show", "s1"]);
+    let at = |text: &str| {
+        shown
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {shown}"))
+    };
+    assert!(shown.starts_with("# make the queue keep order"), "{shown}");
+    assert!(at("Looking at the broker") < at("mind the zebrafinch topic"));
+    assert!(at("mind the zebrafinch topic") < at("Order is kept per key"));
+}

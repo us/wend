@@ -1212,10 +1212,12 @@ impl Store {
 /// Bump when the parser's output changes. Recorded per file in
 /// `session_files`, so a caller can find what an older parser wrote. An
 /// incremental index does not re-parse for it: that would drop the chunks and
-/// vectors keyed to every session (`wend index` does it on purpose).
+/// vectors keyed to every session (`wend index` does it on purpose). Rows worth
+/// it are mended in place instead ([`Store::backfill_typed`]).
 /// 2: titles from the first typed prompt, attachments marked `is_meta`.
 /// 3: such a title keeps up to 200 characters and ends after a whole word.
-pub const PARSER_VERSION: i64 = 3;
+/// 4: messages typed while the agent worked are the person's own.
+pub const PARSER_VERSION: i64 = 4;
 
 /// Build a [`SearchHit`] from a search row (columns in the shared select order).
 fn hit_from_row(r: &rusqlite::Row) -> rusqlite::Result<SearchHit> {

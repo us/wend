@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::{schema, SearchFilters, Store};
+use super::{schema, SearchFilters, Store, PARSER_VERSION};
 use crate::error::Result;
-use crate::model::Block;
+use crate::model::{Block, Routed};
+use crate::parser::routing;
 use crate::why::{
     is_meta_text, key_cmp, order, path_qualifies, root_contains, without_paste_tags, Key, Span,
     WhyHit, WhyQuery,
@@ -95,29 +96,12 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         let mut marked = 0;
         for (pk, path) in sessions {
-            let Ok(file) = crate::parser::open_transcript(std::path::Path::new(&path)) else {
-                continue;
-            };
-            // The parser's own numbering: 1-based physical lines.
             let mut flagged: Vec<i64> = Vec::new();
-            for (i, line) in std::io::BufRead::lines(file).enumerate() {
-                let line = match line {
-                    Ok(l) => l,
-                    // As the parser: only a bad UTF-8 line is consumed; any
-                    // other read error (EIO, a directory) repeats forever.
-                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
-                    Err(_) => break,
-                };
-                if !line.contains("isMeta") {
-                    continue;
+            lines_with(&path, "isMeta", |line_no, v| {
+                if v.get("isMeta").and_then(serde_json::Value::as_bool) == Some(true) {
+                    flagged.push(line_no as i64);
                 }
-                let flag = serde_json::from_str::<serde_json::Value>(&line)
-                    .ok()
-                    .and_then(|v| v.get("isMeta").and_then(serde_json::Value::as_bool));
-                if flag == Some(true) {
-                    flagged.push(i as i64 + 1);
-                }
-            }
+            });
             if flagged.is_empty() {
                 continue;
             }
@@ -134,6 +118,62 @@ impl Store {
         self.conn
             .pragma_update(None, "user_version", schema::SCHEMA_VERSION)?;
         Ok(marked)
+    }
+
+    /// Mend the rows of messages typed while the agent worked in transcripts an
+    /// older parser read: it kept them without their text and as the program's.
+    /// In place, as [`Store::backfill_meta`], so chunks and vectors stay. A
+    /// transcript read to its end gets the parser's number and is not read for
+    /// this again; one that is gone keeps the old one. Returns how many rows it
+    /// mended. Run it after the index is up to date, where nothing else writes.
+    pub fn backfill_typed(&mut self) -> Result<usize> {
+        let files: Vec<String> = self
+            .conn
+            .prepare(
+                "SELECT path FROM session_files
+                 WHERE source_kind='claude' AND COALESCE(parser_version,0)<?1",
+            )?
+            .query_map([PARSER_VERSION], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut mended = 0;
+        for path in files {
+            let mut typed = Vec::new();
+            let whole = lines_with(&path, routing::QUEUED, |line_no, v| {
+                if let Routed::Message(m) = routing::route(&v, line_no) {
+                    if m.subtype.as_deref() == Some(routing::QUEUED) {
+                        typed.push(m);
+                    }
+                }
+            });
+            if !whole {
+                continue;
+            }
+            let tx = self.conn.transaction()?;
+            for m in typed {
+                mended += tx.execute(
+                    "UPDATE messages SET type=?3, subtype=?4, role=?5, content_json=?6,
+                            text_for_fts=?7, is_meta=?8
+                     WHERE line_no=?2 AND type='attachment'
+                       AND session_fk IN (SELECT id FROM sessions WHERE file_path=?1)",
+                    params![
+                        path,
+                        m.line_no as i64,
+                        m.rec_type,
+                        m.subtype,
+                        m.role,
+                        serde_json::to_string(&m.blocks).unwrap_or_default(),
+                        m.fts_text,
+                        is_meta(&text_of(&m.blocks)) as i64,
+                    ],
+                )?;
+            }
+            tx.execute(
+                "UPDATE session_files SET parser_version=?2 WHERE path=?1",
+                params![path, PARSER_VERSION],
+            )?;
+            tx.commit()?;
+        }
+        Ok(mended)
     }
 
     /// One step of [`Store::backfill_spans`]: fill up to `max` sessions whose
@@ -269,12 +309,12 @@ impl Store {
     }
 
     /// The nearest real user message before the edit (and the previous
-    /// substantive one when it is a short go-ahead), and the last assistant
+    /// substantive one when it is a short go-ahead or was typed mid-turn), and the last assistant
     /// text between it and the edit.
     fn fill_passage(&self, session_fk: i64, h: &mut WhyHit) -> Result<()> {
         let mut stmt = self.conn.prepare(
             "SELECT line_no, COALESCE(role,''), COALESCE(content_json,'[]'), is_meta,
-                    COALESCE(is_compact_summary,0)
+                    COALESCE(is_compact_summary,0), COALESCE(subtype,'')
              FROM messages WHERE session_fk=?1 AND line_no<=?2 ORDER BY line_no DESC",
         )?;
         let mut rows = stmt.query(params![session_fk, h.line_no])?;
@@ -299,14 +339,16 @@ impl Store {
                 continue;
             }
             let text = without_paste_tags(&text).trim().to_string();
+            // Short, or said in passing while the agent worked: not the request.
+            let aside =
+                text.chars().count() < GO_AHEAD_CHARS || r.get::<_, String>(5)? == routing::QUEUED;
             if h.ask.is_none() {
-                let short = text.chars().count() < GO_AHEAD_CHARS;
                 h.ask = Some(text);
                 h.ask_line = Some(r.get(0)?);
-                if !short {
+                if !aside {
                     break;
                 }
-            } else if text.chars().count() >= GO_AHEAD_CHARS {
+            } else if !aside {
                 h.context = Some(text);
                 break;
             }
@@ -317,6 +359,31 @@ impl Store {
         h.before = all.chars().skip(skip).collect();
         Ok(())
     }
+}
+
+/// Call `f` with the number (the parser's own: 1-based physical lines) and the
+/// value of each line of a transcript that holds `word`. False when it could not
+/// be read to its end.
+fn lines_with(path: &str, word: &str, mut f: impl FnMut(usize, serde_json::Value)) -> bool {
+    let Ok(file) = crate::parser::open_transcript(std::path::Path::new(path)) else {
+        return false;
+    };
+    for (i, line) in std::io::BufRead::lines(file).enumerate() {
+        let line = match line {
+            Ok(l) => l,
+            // As the parser: only a bad UTF-8 line is consumed; any other read
+            // error (EIO, a directory) repeats forever.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
+            Err(_) => return false,
+        };
+        if !line.contains(word) {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str(&line) {
+            f(i + 1, v);
+        }
+    }
+    true
 }
 
 /// The session's best edit by the one sort key, as a hit (passage empty).

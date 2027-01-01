@@ -2,7 +2,8 @@
 //!
 //! Key rules (verified against real `~/.claude/projects` data):
 //! - content for user/assistant lives at `message.content`; for `attachment` at
-//!   `attachment.content`; for `progress` at `data` (usually empty FTS).
+//!   `attachment.content` (`attachment.prompt` when a person typed it while the
+//!   agent worked); for `progress` at `data` (usually empty FTS).
 //! - `isCompactSummary` is a **top-level** field, not under `message`.
 //! - all non-boundary `system/*` lines are kept as traversable graph nodes
 //!   (empty FTS): they parent real turns, so dropping them breaks recovery.
@@ -18,6 +19,7 @@ pub(crate) fn route(obj: &Value, line_no: usize) -> Routed {
     let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
     match ty {
         "user" | "assistant" => message_node(obj, ty, line_no, message_content_flatten(obj)),
+        "attachment" if typed_mid_turn(obj) => typed_message(obj, line_no),
         "attachment" => message_node(obj, ty, line_no, attachment_flatten(obj)),
         "progress" => message_node(obj, ty, line_no, (String::new(), Vec::new())),
         "system" => route_system(obj, line_no),
@@ -102,6 +104,32 @@ fn message_node(obj: &Value, ty: &str, line_no: usize, body: (String, Vec<Block>
         blocks,
         fts_text,
     })
+}
+
+/// The `subtype` of a message typed while the agent worked.
+pub(crate) const QUEUED: &str = "queued_command";
+
+/// A message a person typed while the agent worked. Claude Code stores it as an
+/// attachment, like the notices of its own tasks and the messages of other
+/// agents, which say so in `origin`.
+fn typed_mid_turn(obj: &Value) -> bool {
+    let Some(a) = obj.get("attachment") else {
+        return false;
+    };
+    let is = |k: &str, v: &str| a.get(k).and_then(Value::as_str) == Some(v);
+    is("type", QUEUED)
+        && is("commandMode", "prompt")
+        && a.pointer("/origin/kind").and_then(Value::as_str) == Some("human")
+}
+
+fn typed_message(obj: &Value, line_no: usize) -> Routed {
+    let body = flatten_content(&obj["attachment"]["prompt"]);
+    let mut routed = message_node(obj, "user", line_no, body);
+    if let Routed::Message(m) = &mut routed {
+        m.role = Some("user".into());
+        m.subtype = Some(QUEUED.into());
+    }
+    routed
 }
 
 fn message_content_flatten(obj: &Value) -> (String, Vec<Block>) {
@@ -200,6 +228,46 @@ pub(crate) fn ts_ms(obj: &Value) -> Option<i64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_message_typed_mid_turn_is_the_persons_own() {
+        let routed = |attachment: Value| {
+            let line = json!({"type":"attachment","uuid":"q1","attachment":attachment});
+            match route(&line, 1) {
+                Routed::Message(m) => m,
+                _ => panic!("expected a message"),
+            }
+        };
+        let human = json!({"kind":"human"});
+        for prompt in [
+            json!("use the second queue"),
+            json!([{"type":"text","text":"use the second queue"},
+                   {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]),
+        ] {
+            let m = routed(json!({"type":"queued_command","commandMode":"prompt",
+                                  "origin":human,"prompt":prompt}));
+            assert_eq!(
+                (m.rec_type.as_str(), m.role.as_deref()),
+                ("user", Some("user"))
+            );
+            assert_eq!(m.subtype.as_deref(), Some("queued_command"));
+            assert!(!m.is_meta && m.fts_text.contains("use the second queue"));
+        }
+        // What the program or another agent put in the queue is not.
+        for a in [
+            json!({"type":"queued_command","commandMode":"task-notification","prompt":"task done",
+                   "origin":{"kind":"task-notification"}}),
+            json!({"type":"queued_command","commandMode":"task-notification","prompt":"task done"}),
+            json!({"type":"queued_command","commandMode":"prompt","prompt":"from a peer",
+                   "origin":{"kind":"peer"},"isMeta":true}),
+            json!({"type":"queued_command","commandMode":"prompt","prompt":"who wrote this"}),
+            json!({"type":"queued_command","commandMode":"bash","prompt":"ls","origin":human}),
+        ] {
+            let m = routed(a);
+            assert_eq!((m.rec_type.as_str(), m.role), ("attachment", None));
+            assert!(m.is_meta && m.fts_text.is_empty());
+        }
+    }
 
     #[test]
     fn user_message_routes_with_content_and_ts() {
