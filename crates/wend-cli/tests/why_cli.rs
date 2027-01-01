@@ -81,7 +81,7 @@ fn setup() -> (tempfile::TempDir, std::path::PathBuf) {
         &home,
         LONE,
         &repo.join("retry.rs"),
-        "fn retry_budget() -> u32 { 7 }\n",
+        "fn retry_budget_per_client() -> u32 { 7 }\n",
     );
     std::fs::write(repo.join("retry.rs"), CONTENT).unwrap();
     git(&repo, &["add", "-A"]);
@@ -100,7 +100,7 @@ const LONE: &str = "7d2e4b9a-3333-4444-8555-666677778888";
 const WORKTREE: &str = "8e3f5c0b-4444-4555-8666-777788889999";
 const UNRELATED: &str = "9f4a6d1c-5555-4666-8777-888899990000";
 const SIBLING: &str = "a05b7e2d-6666-4777-8888-99990000aaaa";
-const CONTENT: &str = "fn retry_budget() -> u32 { 7 }\nfn backoff_ms() -> u64 { 250 }\n";
+const CONTENT: &str = "fn retry_budget_per_client() -> u32 { 7 }\nfn backoff_ms() -> u64 { 250 }\n";
 
 /// A Claude Code session, run in `file`'s grandparent folder, that wrote
 /// `file`.
@@ -335,4 +335,139 @@ fn the_cloud_gets_the_root_hash_and_fingerprint_and_its_hit_is_confirmed() {
         1
     );
     assert_eq!(hits[0]["confirmed"], true);
+}
+
+fn why(home: &Path, repo: &Path, target: &str) -> serde_json::Value {
+    let out = wend(home, repo, &["why", target, "--json"], false);
+    assert!(out.status.success(), "{out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// Is [`SESSION`] named as the confirmed writer?
+fn credited(v: &serde_json::Value) -> bool {
+    let hits = v["hits"].as_array().unwrap();
+    hits.iter()
+        .any(|h| h["session_id"] == SESSION && h["confirmed"] == true)
+}
+
+fn commit(repo: &Path, file: &str, text: &str) {
+    std::fs::write(repo.join(file), text).unwrap();
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-q", "-m", "by hand"]);
+}
+
+/// The agent wrote the line, then a person typed it again further down, or in
+/// another file, and committed only that. Nobody may be named for the copy.
+#[test]
+fn a_line_typed_again_by_hand_is_not_the_agents() {
+    let (tmp, repo) = setup();
+    let home = tmp.path().join("home");
+    let line = CONTENT.lines().next().unwrap();
+    commit(&repo, "retry.rs", &format!("{CONTENT}\n{line}\n"));
+    assert!(credited(&why(&home, &repo, "retry.rs:1")), "the original");
+    let v = why(&home, &repo, "retry.rs:4");
+    assert!(!credited(&v), "typed again in the same file: {v}");
+
+    // Another file of the same commit as an edit of the first one.
+    std::fs::write(repo.join("retry.rs"), format!("// limits\n{CONTENT}")).unwrap();
+    commit(&repo, "copy.rs", CONTENT);
+    let v = why(&home, &repo, "copy.rs:1");
+    assert!(!credited(&v), "typed again in another file: {v}");
+}
+
+/// A block moved within the file, moved to another one, or indented again
+/// still leads to the session that wrote it.
+#[test]
+fn a_moved_or_indented_line_keeps_its_writer() {
+    let (tmp, repo) = setup();
+    let home = tmp.path().join("home");
+    let (first, second) = CONTENT.split_once('\n').unwrap();
+    // `git blame` alone names this commit for the line that moved.
+    commit(&repo, "retry.rs", &format!("{second}{first}\n"));
+    for target in ["retry.rs:1", "retry.rs:2"] {
+        let v = why(&home, &repo, target);
+        assert!(credited(&v), "moved down, {target}: {v}");
+    }
+    let indented = format!("mod retry {{\n    {}    {first}\n}}\n", second);
+    commit(&repo, "retry.rs", &indented);
+    let v = why(&home, &repo, "retry.rs:3");
+    assert!(credited(&v), "indented: {v}");
+
+    std::fs::write(repo.join("retry.rs"), "mod retry;\n").unwrap();
+    commit(&repo, "moved.rs", CONTENT);
+    let v = why(&home, &repo, "moved.rs:1");
+    assert!(credited(&v), "moved to another file: {v}");
+
+    // A person pastes it a second time and later moves the paste: the way
+    // back ends at the paste.
+    let line = first;
+    commit(
+        &repo,
+        "moved.rs",
+        &format!("{CONTENT}// two\n{line}\n// end\n"),
+    );
+    commit(
+        &repo,
+        "moved.rs",
+        &format!("{CONTENT}// two\n// end\n{line}\n"),
+    );
+    let v = why(&home, &repo, "moved.rs:5");
+    assert!(!credited(&v), "a paste that moved: {v}");
+}
+
+/// File names and what a commit writes into them.
+type Files<'a> = &'a [(&'a str, String)];
+
+/// A commit that moves the line and repeats it in one go: no copy can be told
+/// from the original, so none is credited. Nor is a line whose spaces changed
+/// inside, which is another line.
+#[test]
+fn a_move_that_repeats_or_changes_the_line_credits_nobody() {
+    let line = CONTENT.lines().next().unwrap();
+    let block = CONTENT.replace("fn ", "    fn ");
+    let twice = format!("mod a {{\n{block}}}\nmod b {{\n{block}}}\n");
+    let cases: [(&str, Files, &str); 5] = [
+        ("a whole block, twice", &[("retry.rs", twice)], "retry.rs:6"),
+        (
+            "indented, and pasted below",
+            &[(
+                "retry.rs",
+                format!("mod m {{\n    {line}\n}}\n    {line}\n"),
+            )],
+            "retry.rs:4",
+        ),
+        (
+            "renamed, and pasted below",
+            &[("new.rs", format!("{CONTENT}// more\n{line}\n"))],
+            "new.rs:4",
+        ),
+        (
+            "taken out, and typed twice in another file",
+            &[
+                ("retry.rs", "// empty now\n".into()),
+                ("new.rs", format!("{line}\n// more\n{line}\n")),
+            ],
+            "new.rs:3",
+        ),
+        (
+            "spaces changed inside",
+            &[("retry.rs", CONTENT.replace("-> u32 {", "->u32{"))],
+            "retry.rs:1",
+        ),
+    ];
+    let mut bad = Vec::new();
+    for (what, files, target) in cases {
+        let (tmp, repo) = setup();
+        std::fs::remove_file(repo.join("retry.rs")).unwrap();
+        for (file, text) in files {
+            std::fs::write(repo.join(file), text).unwrap();
+        }
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "by hand"]);
+        let v = why(&tmp.path().join("home"), &repo, target);
+        if credited(&v) {
+            bad.push(what);
+        }
+    }
+    assert!(bad.is_empty(), "credited: {bad:?}");
 }

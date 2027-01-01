@@ -23,7 +23,9 @@ When that message was only a short go-ahead, or was typed while the agent was al
 
 ## How it works
 
-`git blame` finds the commit that last touched the line. wend then takes the lines that commit added around your target, at most 200, and compares them with the edits Claude Code made in your sessions (the `Edit` and `Write` tool calls). A session counts as the writer only when it wrote the same lines in this repository before the commit.
+`git blame` finds the commit that last touched the line. When that commit only moved or indented it, wend goes on to the commit that wrote it. wend then takes the lines that commit added around your target, at most 200, and compares them with the edits Claude Code made in your sessions (the `Edit` and `Write` tool calls). A session counts as the writer only when it wrote the same lines in this repository before the commit.
+
+A line typed or pasted again is not the session's: when the same line already stood elsewhere in the file and nothing else in the commit points to a session, wend lists candidates and confirms none.
 
 If no session explains the line, wend says so, and still shows blame's author and date:
 
