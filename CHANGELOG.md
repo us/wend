@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.7.2](https://github.com/us/wend/compare/v0.7.1...v0.7.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* drop secrets from more tool calls before upload ([bf343f3](https://github.com/us/wend/commit/bf343f321775d757e6ef4acfd77a5125081db1cf))
+* find and show messages typed while the agent works ([74ec321](https://github.com/us/wend/commit/74ec3219fec21c405a393c6d577e258510f20ae1))
+* read replies written by opencode 2.4.0 and later ([cf14ed2](https://github.com/us/wend/commit/cf14ed236f63c21c0e83fd344289de22477c7a7e))
+
 ## [0.7.1](https://github.com/us/wend/compare/v0.7.0...v0.7.1) (2026-12-27)
 
 
