@@ -124,32 +124,15 @@ pub fn start() -> Result<()> {
 /// `1f3a9c22  2h ago     Fix the webhook retry · payments`, wrapped under the
 /// title at 80 columns so nothing is cut off.
 fn recent_line(s: &SessionBrief, now: i64) -> String {
-    let age = s.last_ts.map_or("no date".into(), |t| {
-        crate::cloud::human_age((now - t) / 1000)
-    });
+    let age = crate::cloud::age(s.last_ts, now);
     let project = s.project_name.as_deref().unwrap_or("no project");
     let tool = match s.source.as_str() {
         "claude" => String::new(),
         other => format!(" · {}", source_name(other)),
     };
     let text = format!("{} · {project}{tool}", crate::title_or(&s.title));
-    let mut out = format!("{:<8}  {age:<9}  ", crate::short(&s.session_id));
-    let indent = 21;
-    let mut column = indent;
-    for (i, word) in text.split_whitespace().enumerate() {
-        let len = word.chars().count();
-        if i > 0 && column + 1 + len > 80 {
-            out.push('\n');
-            out.push_str(&" ".repeat(indent));
-            column = indent;
-        } else if i > 0 {
-            out.push(' ');
-            column += 1;
-        }
-        out.push_str(word);
-        column += len;
-    }
-    out
+    let start = format!("{:<8}  {age:<9}  ", crate::short(&s.session_id));
+    render::wrap(&start, 21, &text)
 }
 
 fn source_name(source: &str) -> &str {

@@ -154,7 +154,7 @@ fn run(args: Cli) -> Result<()> {
                 }
                 println!("{}", cloud::header(&client)?);
                 if hits.is_empty() {
-                    println!("no matches for {query:?}");
+                    println!("{}", no_matches(&query, None, &filters));
                 } else {
                     print_hits(&hits);
                     print_next(&hits[0].session_id);
@@ -179,38 +179,24 @@ fn run(args: Cli) -> Result<()> {
                 if json {
                     println!("{}", serde_json::to_string(&hits)?);
                 } else if hits.is_empty() {
-                    println!("no matches for {query:?} (live scan)");
+                    println!("{}", no_matches(&query, None, &filters));
                 } else {
                     for (i, h) in hits.iter().enumerate() {
-                        let title = if h.title.is_empty() {
-                            "(untitled)"
-                        } else {
-                            &h.title
-                        };
-                        println!(
-                            "{}. [{}|{}] {} · {}",
-                            i + 1,
-                            h.source,
-                            h.project,
-                            title,
-                            h.session_id
-                        );
-                        println!("    {}", h.snippet);
+                        let head =
+                            hit_head(i, &h.source, &h.project, &h.title, &h.session_id, h.ts);
+                        println!("{head}\n{}", render::wrap("    ", 4, &h.snippet));
                     }
                 }
                 return Ok(());
             }
             let store = fresh::open()?;
+            let mut filters = filters;
             let hits = if semantic {
-                if role.is_some() {
+                if filters.role.take().is_some() {
                     tracing::warn!(
                         "--role only applies to keyword search; ignored with --semantic"
                     );
                 }
-                let filters = search::SearchFilters {
-                    role: None,
-                    ..filters.clone()
-                };
                 #[cfg(any(feature = "semantic", feature = "azure"))]
                 note_not_embedded(&store)?;
                 run_semantic(&store, &query, limit, &filters)?
@@ -220,10 +206,9 @@ fn run(args: Cli) -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string(&hits)?);
             } else if hits.is_empty() {
-                if store.session_count().unwrap_or(0) == 0 {
-                    println!("{}", render::safe(&fresh::nothing_found()?));
-                } else {
-                    println!("no matches for {query:?}");
+                match store.session_count().unwrap_or(0) {
+                    0 => println!("{}", render::safe(&fresh::nothing_found()?)),
+                    n => println!("{}", no_matches(&query, Some(n), &filters)),
                 }
             } else {
                 print_hits(&hits);
@@ -1019,22 +1004,49 @@ fn on_this_machine(id: &str) -> bool {
 /// Print search hits (local and cloud share the format).
 fn print_hits(hits: &[SearchHit]) {
     for (i, h) in hits.iter().enumerate() {
-        let title = if h.title.is_empty() {
-            "(untitled)"
-        } else {
-            &h.title
-        };
-        let line = format!(
-            "{}. [{}|{}] {} · {}\n    {}",
-            i + 1,
-            h.source,
-            h.project,
-            title,
-            h.session_id,
-            h.snippet
-        );
+        let head = hit_head(i, &h.source, &h.project, &h.title, &h.session_id, h.last_ts);
+        let line = format!("{head}\n{}", render::wrap("    ", 4, &h.snippet));
         println!("{}", render::safe(&line));
     }
+}
+
+/// `1. 3d ago  [claude|payments] Fix the webhook retry · 1f3a9c22-...`: the
+/// first line of every hit, wrapped. The caller makes it safe to print.
+fn hit_head(
+    i: usize,
+    source: &str,
+    project: &str,
+    title: &str,
+    id: &str,
+    ts: Option<i64>,
+) -> String {
+    let start = format!("{}. {}  ", i + 1, cloud::age(ts, search::now_ms()));
+    let text = format!("[{source}|{project}] {} · {id}", title_or(title));
+    render::wrap(&start, 4, &text)
+}
+
+/// Said instead of hits: the likeliest way to one, and how many sessions were
+/// searched when that is known (`sessions`) and no filter left some out.
+fn no_matches(query: &str, sessions: Option<i64>, filters: &search::SearchFilters) -> String {
+    let given: Vec<&str> = [
+        ("--role", filters.role.is_some()),
+        ("--source", filters.source.is_some()),
+        ("--project", filters.project.is_some()),
+        ("--since", filters.since_ms.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(name, set)| set.then_some(name))
+    .collect();
+    if !given.is_empty() {
+        let given = given.join(", ");
+        return format!("no matches for {query:?}\nTry it without {given}.");
+    }
+    let searched = match sessions {
+        Some(1) => " in 1 session".into(),
+        Some(n) => format!(" in {n} sessions"),
+        None => String::new(),
+    };
+    format!("no matches for {query:?}{searched}\nTry another word for it; one word is enough.")
 }
 
 /// What to do with a hit, for a person at a terminal only: agents and

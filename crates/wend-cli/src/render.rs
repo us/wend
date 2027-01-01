@@ -75,6 +75,27 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
+/// `text` after `start`, wrapped between words at 80 columns with `indent`
+/// spaces before every further line. A word is never cut.
+pub fn wrap(start: &str, indent: usize, text: &str) -> String {
+    let mut out = start.to_string();
+    let mut column = start.chars().count();
+    for (i, word) in text.split_whitespace().enumerate() {
+        let len = word.chars().count();
+        if i > 0 && column + 1 + len > 80 {
+            out.push('\n');
+            out.push_str(&" ".repeat(indent));
+            column = indent;
+        } else if i > 0 {
+            out.push(' ');
+            column += 1;
+        }
+        out.push_str(word);
+        column += len;
+    }
+    out
+}
+
 /// Make text from wend cloud safe to print: ESC and every other C0 control
 /// except newline and tab, C1 controls, and bidi controls (U+202A to U+202E,
 /// U+2066 to U+2069) become U+FFFD, so a transcript cannot drive the

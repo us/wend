@@ -7,14 +7,16 @@ wend search "webhook"
 ```
 
 ```text
-1. [claude|payments-api] Idempotent Stripe webhook handler · a1b2c3d4-1111-4aaa-8aaa-000000000001
+1. 2h ago  [claude|payments-api] Idempotent Stripe webhook handler ·
+    a1b2c3d4-1111-4aaa-8aaa-000000000001
     Idempotent Stripe [webhook] handler
 ```
 
-Each result is one session: the tool and project in brackets, the title, the full session id and a snippet with the matching words in square brackets. If nothing matches you get one line saying so:
+Each result is one session: how long ago its last message was (with `--live`, the message that matched), the tool and project in brackets, the title, the full session id and a snippet with the matching words in square brackets. If nothing matches, wend says how many sessions it searched and what to try, or which of your filters to leave out:
 
 ```text
-no matches for "nothingmatcheshere"
+no matches for "nothingmatcheshere" in 4 sessions
+Try another word for it; one word is enough.
 ```
 
 ## Keyword search
@@ -33,10 +35,13 @@ wend search "retry budget"
 ```
 
 ```text
-1. [claude|services] Add a retry budget · d4e5f6a7-4444-4ddd-8ddd-000000000004
+1. 1d ago  [claude|services] Add a retry budget ·
+    d4e5f6a7-4444-4ddd-8ddd-000000000004
     Add a [retry] [budget]
-2. [claude|payments-api] Idempotent Stripe webhook handler · a1b2c3d4-1111-4aaa-8aaa-000000000001
-    make the stripe webhook idempotent, a [retried] delivery must never charge twice
+2. 2h ago  [claude|payments-api] Idempotent Stripe webhook handler ·
+    a1b2c3d4-1111-4aaa-8aaa-000000000001
+    make the stripe webhook idempotent, a [retried] delivery must never charge
+    twice
 ```
 
 ## Filters
@@ -60,9 +65,12 @@ wend search "retry" --role user
 ```
 
 ```text
-1. [claude|payments-api] Idempotent Stripe webhook handler · a1b2c3d4-1111-4aaa-8aaa-000000000001
-    make the stripe webhook idempotent, a [retried] delivery must never charge twice
-2. [claude|services] Add a retry budget · d4e5f6a7-4444-4ddd-8ddd-000000000004
+1. 2h ago  [claude|payments-api] Idempotent Stripe webhook handler ·
+    a1b2c3d4-1111-4aaa-8aaa-000000000001
+    make the stripe webhook idempotent, a [retried] delivery must never charge
+    twice
+2. 1d ago  [claude|services] Add a retry budget ·
+    d4e5f6a7-4444-4ddd-8ddd-000000000004
     add a [retry] budget of seven, the payment provider rate limits us
 ```
 
@@ -71,7 +79,8 @@ wend search "export" --project payments --since 30
 ```
 
 ```text
-1. [claude|payments-api] Stream the invoice export · c3d4e5f6-3333-4ccc-8ccc-000000000003
+1. 3d ago  [claude|payments-api] Stream the invoice export ·
+    c3d4e5f6-3333-4ccc-8ccc-000000000003
     Stream the invoice [export]
 ```
 
@@ -96,8 +105,10 @@ wend search "invoice" --live
 ```
 
 ```text
-1. [claude|payments-api] Stream the invoice export · c3d4e5f6-3333-4ccc-8ccc-000000000003
-    The export loads every invoice into memory. I will stream rows in pages of 500. Bash grep -rn export src/invoices
+1. 3d ago  [claude|payments-api] Stream the invoice export ·
+    c3d4e5f6-3333-4ccc-8ccc-000000000003
+    The export loads every invoice into memory. I will stream rows in pages of
+    500. Bash grep -rn export src/invoices
 ```
 
 `--live` skips the index and greps the raw transcripts, newest session first. It is there for a one-off look; on a large history it is slower than the index.
@@ -109,7 +120,8 @@ wend search "export" --live --project payments --since 30
 ```
 
 ```text
-1. [claude|payments-api] Stream the invoice export · c3d4e5f6-3333-4ccc-8ccc-000000000003
+1. 3d ago  [claude|payments-api] Stream the invoice export ·
+    c3d4e5f6-3333-4ccc-8ccc-000000000003
     Streaming export is in place and the header row is unchanged.
 ```
 
