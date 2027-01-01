@@ -208,6 +208,8 @@ fn list_prose_messages_leaves_out_what_the_program_wrote() {
         user(12, "Stop hook feedback is printed twice", None),
         user(13, "why does idle_notification fire twice", None),
         user(14, "{\"type\":\"idle_notification\",\"from\":\"w\"}", None),
+        // Only its mark tells that the program wrote it.
+        user(15, "Notes that came with the image", Some("isMeta")),
         assistant,
     ];
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
@@ -1211,6 +1213,46 @@ fn a_transcript_that_shrinks_keeps_what_was_read() {
     assert_eq!(title(&store), "Receipts");
     store.fts_integrity_check().unwrap();
     assert_eq!(store.foreign_key_violations().unwrap(), 0);
+}
+
+/// What came before the cut stays true of the session, not only its words.
+#[test]
+fn a_cut_transcript_keeps_its_start_folder_name_and_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("-work-shop/s1.jsonl");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let db = dir.path().join("index.db");
+    let mut store = Store::open(&db).unwrap();
+    let named = |t: &str| format!("{{\"type\":\"custom-title\",\"customTitle\":\"{t}\"}}\n");
+    let links = "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"uuid\":\"b1\",\
+         \"compactMetadata\":{\"trigger\":\"auto\"}}\n\
+         {\"type\":\"worktree-state\",\"worktreeSession\":{\"worktreeName\":\"exp\"}}\n";
+    let one = said("u1", "user", 1, "the refund webhook fires twice");
+    // The agent went into another folder later.
+    let two = said("u2", "user", 2, "now the page").replace("/work/shop", "/work/web");
+    let (old, new) = (named("Refunds"), named("Refunds and page"));
+    std::fs::write(&file, format!("{one}{links}{old}{two}{new}")).unwrap();
+    index_all(&mut store, dir.path(), true).unwrap();
+    let facts = || -> (i64, String, String, i64, i64) {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT first_ts, project_path, title,
+                        (SELECT count(*) FROM boundaries WHERE session_fk=s.id),
+                        (SELECT count(*) FROM worktrees WHERE session_fk=s.id)
+                 FROM sessions s",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap()
+    };
+    let before = facts();
+    assert_eq!(before.1, "/work/shop");
+    assert_eq!(before.2, "Refunds and page");
+    assert_eq!((before.3, before.4), (1, 1));
+    std::fs::write(&file, format!("{old}{two}")).unwrap();
+    index_all(&mut store, dir.path(), true).unwrap();
+    assert_eq!(facts(), before);
 }
 
 /// The next parser reads every file again: it must not drop what only the index
