@@ -12,7 +12,7 @@
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// The repository whose Releases carry the binaries.
 const RELEASES_LATEST: &str = "https://api.github.com/repos/us/wend/releases/latest";
@@ -83,10 +83,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
 }
 
 /// What the newest release is: its version and where its asset lives.
+#[derive(Clone)]
 struct Release {
     version: String,
     asset_url: String,
-    checksum_url: Option<String>,
+    checksum_url: String,
 }
 
 /// Read the newest release off the GitHub API with curl, which keeps this
@@ -138,10 +139,15 @@ fn fetch_latest_parsing(json: &serde_json::Value, asset: &str) -> Result<Release
     let Some(asset_url) = url_of(asset) else {
         return Err(format!("the newest release carries no {asset}"));
     };
+    let Some(checksum_url) = url_of(&format!("{asset}.sha256")) else {
+        return Err(format!(
+            "the newest release carries no checksum for {asset}; if it is minutes old, try again shortly"
+        ));
+    };
     Ok(Release {
         version,
         asset_url,
-        checksum_url: url_of(&format!("{asset}.sha256")),
+        checksum_url,
     })
 }
 
@@ -160,11 +166,12 @@ fn curl_api(url: &str) -> Result<Vec<u8>, String> {
         "Accept: application/vnd.github+json",
         url,
     ]);
-    if let Some(token) = github_token() {
-        command.args(["-H", &format!("Authorization: Bearer {token}")]);
+    // On stdin, because every user of the machine can read a command line.
+    let header = github_token().map(|token| format!("Authorization: Bearer {token}\n"));
+    if header.is_some() {
+        command.args(["-H", "@-"]);
     }
-    let out = command
-        .output()
+    let out = output_with_stdin(&mut command, header.unwrap_or_default().as_bytes())
         .map_err(|e| format!("curl is not installed or cannot run: {e}"))?;
     if !out.status.success() {
         let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -175,6 +182,20 @@ fn curl_api(url: &str) -> Result<Vec<u8>, String> {
         });
     }
     Ok(out.stdout)
+}
+
+/// Run a command that reads `input` on its stdin and collect its output.
+fn output_with_stdin(cmd: &mut Command, input: &[u8]) -> std::io::Result<std::process::Output> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // A child that ended early has its own error to report.
+        let _ = stdin.write_all(input);
+    }
+    child.wait_with_output()
 }
 
 /// A GitHub API token from the environment, when the person has one.
@@ -221,7 +242,8 @@ fn install_to(latest: &Release, current: &str, exe: &Path) -> anyhow::Result<()>
     let n = INSTALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let work: PathBuf =
         std::env::temp_dir().join(format!("wend-update-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&work)?;
+    private_dir(&work)
+        .map_err(|e| anyhow::anyhow!("wend update: cannot create {}: {e}", work.display()))?;
     let cleanup = || std::fs::remove_dir_all(&work).ok();
     let failed = |message: String| -> anyhow::Error {
         cleanup();
@@ -239,20 +261,16 @@ fn install_to(latest: &Release, current: &str, exe: &Path) -> anyhow::Result<()>
             "wend update: the download failed: {detail}"
         )));
     }
-    if let Some(url) = &latest.checksum_url {
-        let checksum_file = work.join(format!("{archive_name}.sha256"));
-        match download(url, &checksum_file) {
-            Ok(()) => {
-                if let Err(detail) = check_sha256(&archive, &checksum_file) {
-                    return Err(failed(format!(
-                        "wend update: refusing: the checksum does not match: {detail}"
-                    )));
-                }
-            }
-            Err(detail) => {
-                eprintln!("wend update: warning: no checksum to check against: {detail}");
-            }
-        }
+    let checksum_file = work.join(format!("{archive_name}.sha256"));
+    if let Err(detail) = download(&latest.checksum_url, &checksum_file) {
+        return Err(failed(format!(
+            "wend update: refusing: no checksum to check the download against: {detail}"
+        )));
+    }
+    if let Err(detail) = check_sha256(&archive, &checksum_file) {
+        return Err(failed(format!(
+            "wend update: refusing: the checksum does not match: {detail}"
+        )));
     }
     // `tar` unpacks both formats: bsdtar reads .tar.gz and .zip alike, and it
     // ships with Windows 10+, so this stays dependency-free on every target.
@@ -305,6 +323,16 @@ fn install_to(latest: &Release, current: &str, exe: &Path) -> anyhow::Result<()>
     )?;
     writeln!(out, "`wend setup` brings your agents up to date too")?;
     Ok(())
+}
+
+/// A new folder that only this user can open. One that is already there is an
+/// error: the temp folder is shared, so it could be somebody else's.
+fn private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
 }
 
 /// Run a binary written moments ago and collect its output. On Linux a
@@ -421,13 +449,25 @@ mod tests {
             .expect("the fixture is well formed");
         assert_eq!(release.version, "0.2.0");
         assert_eq!(release.asset_url, "https://example.invalid/wend.tgz");
-        assert!(release.checksum_url.is_some());
+        assert_eq!(
+            release.checksum_url,
+            "https://example.invalid/wend.tgz.sha256"
+        );
     }
 
     #[test]
     fn a_release_without_the_asset_is_refused() {
         let body = serde_json::json!({"tag_name": "v0.2.0", "assets": []});
         assert!(fetch_latest_parsing(&body, "wend-aarch64-apple-darwin.tar.gz").is_err());
+    }
+
+    #[test]
+    fn a_release_without_the_checksum_is_refused() {
+        let body = serde_json::json!({
+            "tag_name": "v0.2.0",
+            "assets": [{"name": "wend-x.tar.gz", "browser_download_url": "https://example.invalid/wend.tgz"}],
+        });
+        assert!(fetch_latest_parsing(&body, "wend-x.tar.gz").is_err());
     }
 
     #[test]
@@ -439,7 +479,7 @@ mod tests {
     /// A stand-in release archive: a script answering `--version` the way the
     /// real binary does, packed the way the release workflow packs it.
     #[cfg(unix)]
-    fn fake_release(dir: &std::path::Path, reported: &str) -> String {
+    fn fake_release(dir: &std::path::Path, reported: &str) -> Release {
         use std::os::unix::fs::PermissionsExt;
         let script = dir.join("wend");
         std::fs::write(&script, format!("#!/bin/sh\necho \"wend {reported}\"\n")).expect("script");
@@ -453,7 +493,14 @@ mod tests {
             .status()
             .expect("tar");
         assert!(status.success());
-        format!("file://{}", archive.display())
+        let sidecar = dir.join("wend-test.tar.gz.sha256");
+        let hash = super::sha256_of(&archive).expect("hash");
+        std::fs::write(&sidecar, format!("{hash}  wend-test.tar.gz\n")).expect("sidecar");
+        Release {
+            version: "9.9.9".to_string(),
+            asset_url: format!("file://{}", archive.display()),
+            checksum_url: format!("file://{}", sidecar.display()),
+        }
     }
 
     #[test]
@@ -464,11 +511,7 @@ mod tests {
         std::fs::create_dir(&pack).expect("pack dir");
         let exe = dir.path().join("wend");
         std::fs::write(&exe, "old binary").expect("old");
-        let latest = Release {
-            version: "9.9.9".to_string(),
-            asset_url: fake_release(&pack, "9.9.9"),
-            checksum_url: None,
-        };
+        let latest = fake_release(&pack, "9.9.9");
         install_to(&latest, "0.0.0", &exe).expect("install");
         let out = super::output_of(std::process::Command::new(&exe).arg("--version"))
             .expect("run the swapped binary");
@@ -487,16 +530,52 @@ mod tests {
         std::fs::create_dir(&pack).expect("pack dir");
         let exe = dir.path().join("wend");
         std::fs::write(&exe, "old binary").expect("old");
-        let latest = Release {
-            version: "9.9.9".to_string(),
-            asset_url: fake_release(&pack, "0.0.0"),
-            checksum_url: None,
-        };
+        let latest = fake_release(&pack, "0.0.0");
         assert!(install_to(&latest, "0.0.0", &exe).is_err());
         assert_eq!(
             std::fs::read(&exe).expect("read"),
             b"old binary",
             "a refused download must not touch the binary in hand"
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_download_that_cannot_be_checked_leaves_the_binary_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = dir.path().join("wend");
+        std::fs::write(&exe, "old binary").expect("old");
+        let good = fake_release(dir.path(), "9.9.9");
+        std::fs::write(&exe, "old binary").expect("old");
+        let other = dir.path().join("other.sha256");
+        std::fs::write(&other, "0".repeat(64)).expect("sidecar");
+        for sidecar in [other, dir.path().join("gone.sha256")] {
+            let latest = Release {
+                checksum_url: format!("file://{}", sidecar.display()),
+                ..good.clone()
+            };
+            assert!(install_to(&latest, "0.0.0", &exe).is_err());
+            assert_eq!(std::fs::read(&exe).expect("read"), b"old binary");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_work_folder_is_new_and_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = dir.path().join("work");
+        super::private_dir(&work).expect("new");
+        let mode = std::fs::metadata(&work).expect("stat").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert!(super::private_dir(&work).is_err(), "somebody else's folder");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_command_reads_its_secret_on_stdin() {
+        let out = super::output_with_stdin(&mut std::process::Command::new("cat"), b"secret")
+            .expect("cat");
+        assert_eq!(out.stdout, b"secret");
     }
 }
