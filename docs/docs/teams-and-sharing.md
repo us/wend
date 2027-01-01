@@ -2,9 +2,9 @@
 
 This page covers sharing with a team: what the wend client does when you share, search and manage teams. wend cloud is an optional service that keeps a scrubbed copy of your sessions, lets you read them from another machine, and lets a team search what its members chose to share. The cloud itself is a closed beta: you need an invitation, which comes with an enrollment token and a server address. Everything here is skipped entirely if you never log in, and the rest of wend works the same without it.
 
-## Log in, sync and free disk space
+## Log in, sync and offload
 
-Those steps have their own pages: [wend cloud: getting started](#cloud-getting-started) for login, the first dry run and sync, [Privacy](#privacy) for what is scrubbed and what leaves your machine, and [Offload](#offload) for deleting local transcripts the cloud already holds.
+Those steps have their own pages: [wend cloud: getting started](#cloud-getting-started) for login, the first dry run and sync, [Privacy](#privacy) for what is scrubbed and what leaves your machine, and [Offload](#offload) for deleting local transcripts that the cloud holds in a proven backup.
 
 ## Share with a team
 

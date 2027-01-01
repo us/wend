@@ -95,6 +95,10 @@ pub(crate) struct ManifestFile {
     size: i64,
     #[serde(default)]
     parse_state: String,
+    /// The cloud's copy is in a backup that passed a restore. A server that
+    /// does not say so has no such backup.
+    #[serde(default)]
+    backed_up: bool,
     /// No fingerprint yet and never checked: prepared once even if unchanged.
     #[serde(default)]
     fingerprint_missing: bool,
@@ -1685,6 +1689,8 @@ struct OffloadPlan {
     items: Vec<OffloadItem>,
     /// Scrub rules changed since the upload: refresh these first.
     reupload: Vec<Prepared>,
+    /// Kept only because their cloud copy is in no proven backup.
+    no_backup: usize,
 }
 
 /// What identifies the exact file that was hashed.
@@ -1750,7 +1756,8 @@ fn session_from_path(path: &Path) -> String {
 
 /// Decide what may be deleted: only a regular, single-link file untouched for
 /// `days` (at least one), whose manifest entry is parsed (`done`) with the
-/// same stat, and whose freshly scrubbed hash equals the cloud's.
+/// same stat, whose freshly scrubbed hash equals the cloud's, and whose cloud
+/// copy is in a proven backup: after the deletion it is the only one.
 fn plan_offload(
     files: Vec<(PathBuf, Kind)>,
     known: &Known,
@@ -1816,6 +1823,10 @@ fn plan_offload(
             plan.reupload.push(p);
             continue;
         }
+        if !entry.backed_up {
+            plan.no_backup += 1;
+            continue;
+        }
         plan.items.push(OffloadItem {
             session_id: session_from_path(&path),
             path,
@@ -1829,16 +1840,16 @@ fn plan_offload(
 }
 
 /// Delete the planned files that are still exactly what was hashed and still
-/// held, parsed, by the cloud (`fresh` manifest). Each deletion is recorded in
+/// held, parsed and backed up, by the cloud (`fresh` manifest). Each deletion is recorded in
 /// `log` before the file goes, so a later write to the path is recognised as
 /// a fragment even if the process dies right after the unlink.
 fn apply_offload(items: Vec<OffloadItem>, fresh: &Known, log: &Path) -> Result<(usize, u64)> {
     let (mut deleted, mut freed) = (0usize, 0u64);
     for item in items {
         let key = item.path.to_string_lossy().into_owned();
-        let held = fresh
-            .get(key.as_str())
-            .is_some_and(|m| m.parse_state == "done" && m.received_hash == item.received_hash);
+        let held = fresh.get(key.as_str()).is_some_and(|m| {
+            m.parse_state == "done" && m.backed_up && m.received_hash == item.received_hash
+        });
         let unchanged =
             std::fs::symlink_metadata(&item.path).is_ok_and(|m| file_id(&m) == item.file_id);
         if !held || !unchanged {
@@ -1906,6 +1917,12 @@ pub fn offload(older_than_days: u32, dry_run: bool, yes: bool) -> Result<()> {
         plan.items.len(),
         total as f64 / 1e6
     );
+    if plan.no_backup > 0 {
+        println!(
+            "{} transcripts have no proven backup in the cloud yet, so they stay here",
+            plan.no_backup
+        );
+    }
     if reuploaded > 0 || (dry_run && !plan.reupload.is_empty()) {
         println!(
             "{} transcripts were uploaded with older scrub rules; they are refreshed first and can be offloaded on a later run",
@@ -1954,6 +1971,7 @@ mod tests {
             mtime: mtime_ns(meta),
             size: meta.len() as i64,
             parse_state: state.into(),
+            backed_up: true,
             fingerprint_missing: false,
             cwd_missing: false,
         }
@@ -2202,6 +2220,43 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_deleted_without_a_proven_backup() {
+        // As a server answers that does not know the field.
+        let old: ManifestFile = serde_json::from_str(
+            r#"{"original_path":"/p","received_hash":"h","mtime":1,"size":1,"parse_state":"done"}"#,
+        )
+        .unwrap();
+        assert!(!old.backed_up);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (a, yes) = old_transcript(dir.path(), "a.jsonl");
+        let no = ManifestFile {
+            backed_up: false,
+            ..yes.clone()
+        };
+        let plan = |e: &ManifestFile| {
+            let known: Known = [(e.original_path.as_str(), e)].into_iter().collect();
+            plan_offload(
+                vec![(a.clone(), Kind::Claude)],
+                &known,
+                &Inherited::default(),
+                now_ns(),
+                7,
+            )
+        };
+        let refused = plan(&no);
+        assert!(refused.items.is_empty());
+        assert_eq!(refused.no_backup, 1);
+
+        // Backed up when planned, not any more right before the deletion.
+        let fresh: Known = [(no.original_path.as_str(), &no)].into_iter().collect();
+        let log = dir.path().join("log");
+        let (deleted, _) = apply_offload(plan(&yes).items, &fresh, &log).unwrap();
+        assert_eq!(deleted, 0);
+        assert!(a.exists());
+    }
+
+    #[test]
     fn fragments_of_offloaded_sessions_are_never_uploaded() {
         let known_e = ManifestFile {
             original_path: "/p/s.jsonl".into(),
@@ -2209,6 +2264,7 @@ mod tests {
             mtime: 1,
             size: 10,
             parse_state: "done".into(),
+            backed_up: true,
             fingerprint_missing: false,
             cwd_missing: false,
         };
@@ -2925,6 +2981,7 @@ mod tests {
             mtime: 1,
             size: 10,
             parse_state: "done".into(),
+            backed_up: true,
             fingerprint_missing: missing,
             cwd_missing: false,
         };
@@ -3043,6 +3100,7 @@ mod tests {
             mtime: 5_000_000,
             size,
             parse_state: "done".into(),
+            backed_up: true,
             fingerprint_missing: false,
             cwd_missing: false,
         };
@@ -3074,6 +3132,7 @@ mod tests {
             mtime: 1,
             size: 10,
             parse_state: "done".into(),
+            backed_up: true,
             fingerprint_missing: false,
             cwd_missing: true,
         };
