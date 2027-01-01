@@ -43,10 +43,29 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// `wend messages | head -1` ends wend quietly, like any other Unix program.
+/// Rust ignores the signal, and the next print then panics.
+fn end_with_a_closed_pipe() {
+    // SAFETY: restores the default action of one signal; no handler runs.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
 fn run(args: Cli) -> Result<()> {
     let Some(command) = args.command else {
+        end_with_a_closed_pipe();
         return fresh::start();
     };
+    // These write to programs they start, which may end first; a closed pipe
+    // is then an error to report, not the end of wend.
+    if !matches!(
+        command,
+        Command::Setup { .. } | Command::SetupRemote | Command::Update { .. }
+    ) {
+        end_with_a_closed_pipe();
+    }
     match command {
         Command::Index {
             incremental,
