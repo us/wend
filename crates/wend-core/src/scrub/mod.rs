@@ -127,6 +127,8 @@ const FILE_CONTENT_FIELDS: &[&str] = &[
     "stderr",
     "originalFile",
     "structuredPatch",
+    "hunks",
+    "snippet",
     "newString",
     "oldString",
 ];
@@ -139,8 +141,8 @@ struct Targets {
 }
 
 impl Targets {
-    /// Commands are judged up to their first heredoc: the body is content,
-    /// and a redirect into a secrets file sits before the `<<`.
+    /// Commands are judged up to the body of their first heredoc, which is
+    /// content.
     fn sensitive(&self) -> bool {
         self.paths.iter().any(|p| policy::is_sensitive(p))
             || self.commands.iter().any(|c| {
@@ -153,7 +155,7 @@ impl Targets {
         self.commands.iter().any(|c| policy::runs_wend(c))
     }
 
-    /// A sensitive command that writes (redirect, heredoc, tee) carries the
+    /// A sensitive command that writes (redirect, heredoc, tee, sed -i) carries the
     /// secret in the command itself.
     fn writes(&self) -> bool {
         self.commands.iter().any(|c| {
@@ -161,7 +163,10 @@ impl Targets {
                 .replace("2>&1", "")
                 .replace(">/dev/null", "")
                 .replace("> /dev/null", "");
-            head.contains('>') || c.contains("<<") || head.contains("tee ")
+            head.contains('>')
+                || c.contains("<<")
+                || head.contains("tee ")
+                || head.contains("sed -i")
         })
     }
 
@@ -265,6 +270,11 @@ impl Scrubber {
                             return true;
                         }
                     }
+                    // The same call in a record of its own, without the type:
+                    // `call-started`, and `call` of a `declined-call`.
+                    _ if obj.get("name").is_some_and(Value::is_string) => {
+                        changed |= self.claude_tool_use(obj)
+                    }
                     _ => {}
                 }
                 changed |= blank_sensitive_file(obj);
@@ -293,7 +303,11 @@ impl Scrubber {
     }
 
     fn claude_tool_use(&mut self, block: &mut Map<String, Value>) -> bool {
-        let id = block.get("id").and_then(Value::as_str).map(str::to_string);
+        let id = block
+            .get("id")
+            .or_else(|| block.get("toolUseId"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let is_glob = block.get("name").and_then(Value::as_str) == Some("Glob");
         let Some(Value::Object(input)) = block.get_mut("input") else {
             return false;
@@ -321,6 +335,8 @@ impl Scrubber {
         if t.writes() {
             changed |= blank_fields(input, &["command"], SENSITIVE_WRITE);
         }
+        // Why a call was declined, which can repeat its command.
+        changed |= blank_fields(block, &["message"], SENSITIVE_WRITE);
         changed
     }
 
@@ -514,8 +530,14 @@ fn command_text(v: &Value) -> Option<String> {
     }
 }
 
+/// The command without its heredoc body. The rest of the line that opens it
+/// still counts: `cat <<EOF > .env`.
 fn before_heredoc(command: &str) -> &str {
-    command.split("<<").next().unwrap_or(command)
+    let Some(start) = command.find("<<") else {
+        return command;
+    };
+    let end = command[start..].find('\n');
+    end.map_or(command, |n| &command[..start + n])
 }
 
 fn patch_paths(patch: &str) -> Vec<String> {
