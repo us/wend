@@ -129,6 +129,41 @@ fn ordinary_text_survives() {
 }
 
 #[test]
+fn code_with_secret_names_survives_and_passwords_do_not() {
+    for s in [
+        "token: Option<String>",
+        "pub api_key: Option<Vec<u8>>",
+        "refresh_token: response.refresh_token",
+        "accessToken: session?.access_token",
+        r#"{"usage":{"max_tokens_used":12345678}}"#,
+        "input_tokens=1234567890",
+        "cacheReadInputTokens: 1234567890",
+        "test token::a_used_link_is_refused",
+        "test secret_scanning::finds_a_key",
+    ] {
+        let (out, hits) = text(s);
+        assert_eq!(out, s, "changed: {hits:?}");
+    }
+    for (s, secret) in [
+        ("password=12345678", "12345678"),
+        ("token=1234567890", "1234567890"),
+        ("max_tokens=hunter22x", "hunter22x"),
+        ("RECOVERY_TOKENS=48291734", "48291734"),
+        ("max_tokens_password=84736251", "84736251"),
+        ("name=password::correcthorsebattery", "correcthorsebattery"),
+        ("password: correct.horse.battery", "correct.horse.battery"),
+        ("password: my.secret", "my.secret"),
+        ("secret=:hunterhunter", ":hunterhunter"),
+        ("password::hunter22", "hunter22"),
+        ("password=Abcdef<ghi>", "Abcdef<ghi>"),
+        ("password=Option<x>=hunter2", "hunter2"),
+        ("token: session.token.Zx81kQ", "Zx81kQ"),
+    ] {
+        assert_redacted(s, secret);
+    }
+}
+
+#[test]
 fn scrubbing_is_idempotent() {
     let input = format!(
         "KEY=sk-proj-{} and ghp_{} and postgres://a:secretpw1@h/db",

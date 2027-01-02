@@ -343,7 +343,7 @@ impl Engine {
                 return true;
             }
         }
-        if rule.skip_placeholders && is_placeholder(secret) {
+        if rule.skip_placeholders && (is_placeholder(secret) || is_code(secret, whole)) {
             return true;
         }
         let lower = String::from_utf8_lossy(secret).to_ascii_lowercase();
@@ -500,6 +500,32 @@ pub(crate) fn shannon(s: &[u8]) -> f64 {
             -p * p.log2()
         })
         .sum()
+}
+
+/// An assignment that is code or a count, in forms no generated secret has:
+/// `max_tokens: 12345678`, `token::some_test`, `token: Option<String>`,
+/// `refresh_token: response.refresh_token` (the same name on both sides).
+fn is_code(secret: &[u8], whole: &[u8]) -> bool {
+    static SHAPES: OnceLock<[Regex; 4]> = OnceLock::new();
+    let [count, path, generic, member] = SHAPES.get_or_init(|| {
+        [
+            r#"(?i)^\w*(?:max|input|output|total|prompt|completion|cached|reasoning|context|dropped|pre|post)_?tokens(?:_(?:used|count|total|limit))?["']?\s*[:=]\s*["']?[0-9]+[)}\].`]*$"#,
+            // Not for passwords: an old CI form is `name=password::the-value`.
+            r"(?i)^[a-z0-9_]*(?:token|secret|key)[a-z0-9_]*::[a-z_]+[)}\].`]*$",
+            r"[:=]\s*(?:Option|Vec|Box|Arc|Rc|Cow|Result|Promise|Record|Array)<[A-Za-z0-9_<>&\[\]()|]+$",
+            r"^(\w+)\W+(?:[A-Za-z_]+[?!]?\.)+([A-Za-z_]+)[)}\].`]*$",
+        ]
+        .map(|re| Regex::new(re).expect("shape"))
+    });
+    let name = |b: &[u8]| String::from_utf8_lossy(b).replace('_', "").to_lowercase();
+    // The match of another rule (a URL) goes on after the value.
+    whole.ends_with(secret)
+        && (count.is_match(whole)
+            || path.is_match(whole)
+            || generic.is_match(whole)
+            || member
+                .captures(whole)
+                .is_some_and(|c| name(&c[1]) == name(&c[2])))
 }
 
 pub(crate) fn is_placeholder(secret: &[u8]) -> bool {
