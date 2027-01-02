@@ -20,7 +20,14 @@ pub(crate) fn is_sensitive(s: &str) -> bool {
         )
         .expect("sensitive command pattern must compile")
     });
-    path.is_match(s) || cmd.is_match(s)
+    path.is_match(s) || cmd.is_match(s) || (s.contains('\\') && path.is_match(&slashed(s)))
+}
+
+/// Windows paths with `/`. A search for `process\.env` is code, not a file.
+fn slashed(s: &str) -> String {
+    s.replace(r"process\.env", "process.env")
+        .replace(r"meta\.env", "meta.env")
+        .replace('\\', "/")
 }
 
 /// `bash`, `/bin/zsh`, `sh` ... by basename.
@@ -124,6 +131,11 @@ mod tests {
             "kubectl get secret db -o yaml",
             "cat ~/.config/gh/hosts.yml",
             "docker compose config",
+            r"C:\Users\b\app\.env",
+            r"type config\.env.local",
+            r"C:\Users\b\.aws\credentials",
+            r"~\.kube\config",
+            r"D:\keys\server.key",
         ] {
             assert!(is_sensitive(s), "not sensitive: {s}");
         }
@@ -134,6 +146,9 @@ mod tests {
             "src/id_mapping.rs",
             "monkey.rs",
             "README.md",
+            r"src\environment.rs",
+            r#"grep -rn "process\.env" src"#,
+            r#"rg 'import\.meta\.env'"#,
         ] {
             assert!(!is_sensitive(s), "falsely sensitive: {s}");
         }
