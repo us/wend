@@ -330,6 +330,9 @@ fn a_codex_script_that_touches_a_secrets_file_is_dropped() {
         "// don't stop\nconst r = await tools.exec_command({cmd: 'printenv'});\ntext(r.output)",
         "await Promise.all([`ls`, `cat ${dir}/.env`].map(cmd => tools.exec_command({cmd})))",
         r#"await tools.exec_command({cmd: "bash -lc \"cat .env\""})"#,
+        // A quote that is none turns the strings after it inside out.
+        r#"const q = /"/g; const r = await tools.exec_command({cmd:"cat .env"}); text(r.output)"#,
+        "const q = /`/g;\nconst r = await tools.exec_command({cmd:`cat .env`});\ntext(r.output)",
     ] {
         let (_, out) = run(script);
         assert!(
@@ -341,6 +344,11 @@ fn a_codex_script_that_touches_a_secrets_file_is_dropped() {
         r#"await tools.apply_patch("*** Begin Patch\n*** Add File: .env\n+DB=plainvalue\n*** End Patch")"#,
     );
     assert!(!call.contains("plainvalue"), "{call}");
+    // What a patch writes is content, only its files are judged.
+    let (call, _) = run(
+        r#"await tools.apply_patch("*** Begin Patch\n*** Update File: src/keys.ts\n+  switch (e.key) {\n*** End Patch")"#,
+    );
+    assert!(call.contains("switch (e.key)"), "{call}");
     let (_, out) = run(r#"await tools.exec_command({cmd: "wend search x"})"#);
     assert!(out.contains(WEND_OUTPUT), "{out}");
     let (call, out) = run(r#"if (process.env.CI) text(await tools.exec_command({cmd: "ls src"}))"#);
@@ -348,6 +356,32 @@ fn a_codex_script_that_touches_a_secrets_file_is_dropped() {
         call.contains("ls src") && out.contains("plainvalue"),
         "{call} {out}"
     );
+}
+
+#[test]
+fn a_command_after_a_heredoc_is_judged() {
+    let dropped = |command: &str| {
+        let mut s = Scrubber::new(Format::Claude);
+        s.line(&line(json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"t1","name":"Bash","input":{"command":command}}]}})));
+        let (out, _) = s.line(&line(json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"t1","content":"DB=plainvalue"}]}})));
+        !out.contains("plainvalue")
+    };
+    for command in [
+        "cat > a.txt <<'EOF'\nhello\nEOF\ncat .env",
+        "cat > a <<A\n1\nA\ncat > b <<B\n2\nB\ncat .env",
+        "grep x <<< \"$y\"\ncat .env",
+        "echo $((1 << 2))\ncat .env",
+    ] {
+        assert!(dropped(command), "{command}");
+    }
+    for command in [
+        "cat > notes.md <<EOF\ncopy .env first\nEOF\nls",
+        "cat > a.ts <<-'EOF'\n\tswitch (e.key) {}\n\tEOF\nls",
+    ] {
+        assert!(!dropped(command), "{command}");
+    }
 }
 
 #[test]
