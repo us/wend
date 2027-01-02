@@ -21,7 +21,7 @@ mod policy;
 pub use engine::Hit;
 
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Redact secrets in plain text.
 pub fn text(s: &str) -> (String, Vec<Hit>) {
@@ -141,12 +141,12 @@ struct Targets {
 }
 
 impl Targets {
-    /// Commands are judged up to the body of their first heredoc, which is
+    /// Commands are judged without the bodies of their heredocs, which are
     /// content.
     fn sensitive(&self) -> bool {
         self.paths.iter().any(|p| policy::is_sensitive(p))
             || self.commands.iter().any(|c| {
-                policy::is_sensitive(before_heredoc(c))
+                policy::is_sensitive(&without_heredocs(c))
                     || patch_paths(c).iter().any(|p| policy::is_sensitive(p))
             })
     }
@@ -159,7 +159,7 @@ impl Targets {
     /// secret in the command itself.
     fn writes(&self) -> bool {
         self.commands.iter().any(|c| {
-            let head = before_heredoc(c)
+            let head = without_heredocs(c)
                 .replace("2>&1", "")
                 .replace(">/dev/null", "")
                 .replace("> /dev/null", "");
@@ -239,7 +239,7 @@ impl Scrubber {
         };
         if let Some(rest) = msg.split("<bash-input>").nth(1) {
             let cmd = rest.split("</bash-input>").next().unwrap_or_default();
-            self.bang = if policy::is_sensitive(before_heredoc(cmd)) {
+            self.bang = if policy::is_sensitive(&without_heredocs(cmd)) {
                 Some(SENSITIVE_READ)
             } else if policy::runs_wend(cmd) {
                 Some(WEND_OUTPUT)
@@ -501,7 +501,13 @@ fn call_targets(m: &Map<String, Value>, t: &mut Targets) {
             // Codex code mode: the input is JavaScript that calls the tools,
             // `tools.exec_command({"cmd": "cat .env"})`.
             ("input", Value::String(s)) if m.get("name").is_some_and(|n| n == "exec") => {
-                t.commands.extend(string_literals(s))
+                for text in string_literals(s) {
+                    if text.trim_start().starts_with("*** Begin Patch") {
+                        t.paths.extend(patch_paths(&text));
+                    } else {
+                        t.commands.push(text);
+                    }
+                }
             }
             // apply_patch (Codex `input`, opencode `patchText`): only the file
             // headers name targets.
@@ -518,30 +524,52 @@ fn call_targets(m: &Map<String, Value>, t: &mut Targets) {
 }
 
 /// The quoted strings of a script, with `\\n` and quotes unescaped. A `'` or `"`
-/// string ends at the line's end, so an apostrophe in a comment hides one line
-/// at most.
+/// string ends at the line's end. One that is never closed means that a quote
+/// was none (a comment's apostrophe, `/"/g`) and the strings after it were read
+/// inside out: its line, or for a backtick the script, then counts as a whole.
 fn string_literals(script: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let mut chars = script.chars();
-    while let Some(quote) = chars.next() {
+    let mut line_start = 0;
+    let mut chars = script.char_indices();
+    while let Some((at, quote)) = chars.next() {
+        if quote == '\n' {
+            line_start = at + 1;
+        }
         if !matches!(quote, '"' | '\'' | '`') {
             continue;
         }
         let mut literal = String::new();
-        while let Some(c) = chars.next() {
+        let mut closed = false;
+        let mut end = script.len();
+        while let Some((i, c)) = chars.next() {
             match c {
                 '\\' => match chars.next() {
-                    Some('n') => literal.push('\n'),
-                    Some(c @ ('"' | '\'' | '`' | '/')) => literal.push(c),
-                    Some(c) => literal.extend(['\\', c]),
+                    Some((_, 'n')) => literal.push('\n'),
+                    Some((_, c @ ('"' | '\'' | '`' | '/'))) => literal.push(c),
+                    Some((_, c)) => literal.extend(['\\', c]),
                     None => {}
                 },
-                '\n' if quote != '`' => break,
-                c if c == quote => break,
+                '\n' if quote != '`' => {
+                    end = i;
+                    break;
+                }
+                c if c == quote => {
+                    closed = true;
+                    break;
+                }
+                '\n' => {
+                    line_start = i + 1;
+                    literal.push(c);
+                }
                 c => literal.push(c),
             }
         }
         out.push(literal);
+        if !closed {
+            let from = if quote == '`' { 0 } else { line_start };
+            out.push(script[from..end].to_string());
+            line_start = end + 1;
+        }
     }
     out
 }
@@ -571,14 +599,45 @@ fn command_text(v: &Value) -> Option<String> {
     }
 }
 
-/// The command without its heredoc body. The rest of the line that opens it
-/// still counts: `cat <<EOF > .env`.
-fn before_heredoc(command: &str) -> &str {
-    let Some(start) = command.find("<<") else {
-        return command;
-    };
-    let end = command[start..].find('\n');
-    end.map_or(command, |n| &command[..start + n])
+/// The command without its heredoc bodies. The rest of the line that opens one
+/// still counts (`cat <<EOF > .env`), and so does all that follows the body. A
+/// heredoc without its end is no heredoc (`1 << 2`).
+fn without_heredocs(command: &str) -> String {
+    let lines: Vec<&str> = command.lines().collect();
+    let mut last = HashMap::new();
+    for (i, l) in lines.iter().enumerate() {
+        last.insert(l.trim(), i);
+    }
+    let mut out = String::new();
+    let mut i = 0;
+    while i < lines.len() {
+        out.push_str(lines[i]);
+        out.push('\n');
+        let end = heredoc_tag(lines[i]).filter(|t| last.get(t).is_some_and(|end| *end > i));
+        i += 1;
+        if let Some(tag) = end {
+            while lines[i].trim() != tag {
+                i += 1;
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The word that ends the heredoc `line` opens.
+fn heredoc_tag(line: &str) -> Option<&str> {
+    let at = line
+        .match_indices("<<")
+        .map(|(i, _)| i)
+        .find(|i| !line[i + 2..].starts_with('<') && !line[..*i].ends_with('<'))?;
+    let rest = &line[at + 2..];
+    let rest = rest.strip_prefix('-').unwrap_or(rest).trim_start();
+    let rest = rest.trim_start_matches(['\'', '"', '\\']);
+    let end = rest
+        .find(|c: char| !c.is_alphanumeric() && c != '_')
+        .unwrap_or(rest.len());
+    Some(&rest[..end]).filter(|t| !t.is_empty())
 }
 
 fn patch_paths(patch: &str) -> Vec<String> {
