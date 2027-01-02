@@ -287,13 +287,27 @@ pub(crate) struct Fingerprint {
 /// scrubber sees every tool call before its result), hash and compress it.
 fn prepare(mut c: Candidate, inh: &Inherited) -> Result<Prepared> {
     let raw = match (c.bytes.take(), &c.path) {
-        (Some(b), _) => String::from_utf8(b)?,
+        (Some(b), _) => b,
         (None, Some(path)) => {
-            let mut s = String::new();
-            rollout_reader(path, std::fs::File::open(path)?)?.read_to_string(&mut s)?;
-            s
+            let mut b = Vec::new();
+            rollout_reader(path, std::fs::File::open(path)?)?.read_to_end(&mut b)?;
+            b
         }
         (None, None) => bail!("nothing to read for {}", c.key),
+    };
+    let raw = match String::from_utf8(raw) {
+        Ok(s) => s,
+        // A line cut inside a letter (a crash, a full disk) costs that line, not the session.
+        Err(e) => {
+            let s = String::from_utf8_lossy(e.as_bytes()).into_owned();
+            if !s
+                .lines()
+                .any(|l| serde_json::from_str::<serde_json::Value>(l).is_ok())
+            {
+                bail!("no line of it can be read");
+            }
+            s
+        }
     };
     prepare_text(c, &raw, true, inh)
 }
@@ -1301,7 +1315,7 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
                         s.warnings.push(e.to_string());
                     } else {
                         s.failed += 1;
-                        s.warnings.push(format!("skipped a transcript: {e:#}"));
+                        s.warnings.push(format!("skipped {key}: {e:#}"));
                     }
                     // Its folder cannot be read: marked checked, so one
                     // unreadable file never blocks a folder share.
@@ -2563,6 +2577,28 @@ mod tests {
 
     fn uploaded(p: &Prepared) -> String {
         String::from_utf8(zstd::decode_all(&p.compressed[..]).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_broken_byte_does_not_keep_a_session_from_the_cloud() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let mut raw = b"{\"cut\":\"caf\xC3\n".to_vec();
+        raw.extend(claude_origin().bytes());
+        std::fs::write(&path, raw).unwrap();
+        let p = prepare(
+            Candidate {
+                kind: Kind::Claude,
+                key: "k".into(),
+                path: Some(path),
+                bytes: None,
+                size: 1,
+                mtime: 0,
+            },
+            &Inherited::default(),
+        )
+        .unwrap();
+        assert!(uploaded(&p).contains("ordering guarantees"));
     }
 
     #[test]
