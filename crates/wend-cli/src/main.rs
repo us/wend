@@ -749,7 +749,8 @@ fn run(args: Cli) -> Result<()> {
             dry_run,
             yes,
             background,
-        } => sync::sync(dry_run, yes, background),
+            include_compressed,
+        } => sync::sync(dry_run, yes, background, include_compressed),
         Command::Offload {
             older_than,
             dry_run,

@@ -112,6 +112,10 @@ impl Candidate {
     /// What it takes in memory while a batch is prepared. The size of an
     /// opencode session is not in bytes; its export is at hand.
     fn weight(&self) -> i64 {
+        // What a `.gz` unpacks to is unknown: one at a time.
+        if self.path.as_deref().is_some_and(is_gz) {
+            return BATCH_BYTES;
+        }
         let bytes = self.bytes.as_ref().map_or(self.size, |b| b.len() as i64);
         bytes.max(1 << 20)
     }
@@ -150,16 +154,42 @@ fn file_candidates(paths: Vec<PathBuf>, kind: Kind, out: &mut Vec<Candidate>) {
     }
 }
 
+/// A Claude Code transcript the person gzipped.
+fn is_gz(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "gz")
+}
+
+/// A `.jsonl.gz` goes up under its plain name, so it stays the one session
+/// (and the one deletion) the cloud knows.
+fn gz_candidates(paths: Vec<PathBuf>, kind: Kind, out: &mut Vec<Candidate>) {
+    let from = out.len();
+    file_candidates(paths, kind, out);
+    for c in &mut out[from..] {
+        if let Some(path) = &c.path {
+            c.key = path.with_extension("").to_string_lossy().into_owned();
+        }
+    }
+}
+
 /// Claude Code, subagent and Codex transcripts on disk, and how many
 /// compressed Claude Code files (subagents included) were skipped.
-fn gather_files(projects: &Path, codex: &Path) -> Result<(Vec<Candidate>, usize)> {
+fn gather_files(
+    projects: &Path,
+    codex: &Path,
+    include_compressed: bool,
+) -> Result<(Vec<Candidate>, usize)> {
     let mut out = Vec::new();
     file_candidates(index::discover_top_level(projects)?, Kind::Claude, &mut out);
     let (subagents, gz) = index::discover_subagents(projects)?;
     file_candidates(subagents, Kind::Subagents, &mut out);
     file_candidates(index::discover_codex(codex)?, Kind::Codex, &mut out);
-    let gz = gz.len() + index::discover_compressed(projects)?.len();
-    Ok((out, gz))
+    let top = index::discover_compressed(projects)?;
+    if !include_compressed {
+        return Ok((out, gz.len() + top.len()));
+    }
+    gz_candidates(top, Kind::Claude, &mut out);
+    gz_candidates(gz, Kind::Subagents, &mut out);
+    Ok((out, 0))
 }
 
 /// opencode sessions changed since the manifest. With `export` false they are
@@ -224,7 +254,11 @@ fn classify(
                 c.key
             ));
         } else if known.get(c.key.as_str()).is_some_and(|m| {
-            m.mtime == c.mtime && m.size == c.size && !m.fingerprint_missing && !m.cwd_missing
+            (m.mtime == c.mtime && m.size == c.size && !m.fingerprint_missing && !m.cwd_missing)
+                // A copy packed before the cloud's one was written must not
+                // replace it. Whole seconds: not every gzip keeps more.
+                || (c.path.as_deref().is_some_and(is_gz)
+                    && c.mtime / 1_000_000_000 < m.mtime / 1_000_000_000)
         }) {
             s.unchanged += 1;
         } else {
@@ -290,7 +324,15 @@ fn prepare(mut c: Candidate, inh: &Inherited) -> Result<Prepared> {
         (Some(b), _) => b,
         (None, Some(path)) => {
             let mut b = Vec::new();
-            rollout_reader(path, std::fs::File::open(path)?)?.read_to_end(&mut b)?;
+            let reader = rollout_reader(path, std::fs::File::open(path)?)?;
+            if is_gz(path) {
+                reader.take(MAX_TRANSCRIPT as u64 + 1).read_to_end(&mut b)?;
+                if b.len() as i64 > MAX_TRANSCRIPT {
+                    return Err(UnpacksTooLarge(c).into());
+                }
+            } else {
+                { reader }.read_to_end(&mut b)?;
+            }
             b
         }
         (None, None) => bail!("nothing to read for {}", c.key),
@@ -383,6 +425,24 @@ fn prepare_text(
         keep_fingerprint: false,
     })
 }
+
+/// A `.jsonl.gz` that holds more than the cloud takes: only unpacking it
+/// tells, so it is counted like any other file too large.
+struct UnpacksTooLarge(Candidate);
+
+impl std::fmt::Debug for UnpacksTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::fmt::Display for UnpacksTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} is too large for the cloud", self.0.key)
+    }
+}
+
+impl std::error::Error for UnpacksTooLarge {}
 
 // ---------- inherited lines (forks) ----------
 
@@ -1118,7 +1178,7 @@ impl Summary {
         }
         if self.gz_skipped > 0 {
             out.push(format!(
-                "{} compressed transcripts (.jsonl.gz) skipped",
+                "{} compressed transcripts (.jsonl.gz) skipped; to upload them: wend sync --include-compressed",
                 self.gz_skipped
             ));
         }
@@ -1131,14 +1191,15 @@ impl Summary {
     }
 }
 
-pub fn sync(dry_run: bool, yes: bool, background: bool) -> Result<()> {
+pub fn sync(dry_run: bool, yes: bool, background: bool, include_compressed: bool) -> Result<()> {
     if background {
         return sync_background();
     }
     let start = Instant::now();
     let client = Client::load()?;
     let _lock = lock_or_bail()?;
-    let summary = run(&client, Mode::Interactive { dry_run, yes })?;
+    let mode = Mode::Interactive { dry_run, yes };
+    let summary = run(&client, mode, include_compressed)?;
     for w in &summary.warnings {
         eprintln!("warning: {}", crate::render::safe(w));
     }
@@ -1167,7 +1228,7 @@ fn sync_background() -> Result<()> {
         return Ok(());
     };
     let start = Instant::now();
-    let lines = match run(&client, Mode::Background) {
+    let lines = match run(&client, Mode::Background, false) {
         Ok(s) => {
             let mut l = s.lines(false, start.elapsed().as_secs_f64());
             l.extend(s.warnings.iter().map(|w| format!("warning: {w}")));
@@ -1205,7 +1266,7 @@ pub(crate) fn server_status(e: &anyhow::Error) -> Option<u16> {
     e.downcast_ref::<ServerError>().map(|s| s.status)
 }
 
-fn run(client: &Client, mode: Mode) -> Result<Summary> {
+fn run(client: &Client, mode: Mode, include_compressed: bool) -> Result<Summary> {
     let dry_run = matches!(mode, Mode::Interactive { dry_run: true, .. });
     // A dry run only peeks: it must not count as a sync on the server.
     let peek: &[(&str, &str)] = if dry_run { &[("peek", "1")] } else { &[] };
@@ -1226,7 +1287,11 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
     };
     let too_big_log = state_path("too-big.json")?;
     let mut too_big = TooBig::load(&too_big_log);
-    let (files, gz) = gather_files(&config::projects_dir()?, &config::codex_sessions_dir()?)?;
+    let (files, gz) = gather_files(
+        &config::projects_dir()?,
+        &config::codex_sessions_dir()?,
+        include_compressed,
+    )?;
     s.gz_skipped = gz;
     let mut work = classify(files, &known, &tombstoned, &offloaded, &mut s);
 
@@ -1317,7 +1382,9 @@ fn run(client: &Client, mode: Mode) -> Result<Summary> {
             let p = match p {
                 Ok(p) => p,
                 Err(e) => {
-                    if e.is::<ForeignFork>() {
+                    if let Some(big) = e.downcast_ref::<UnpacksTooLarge>() {
+                        too_large(&mut s, &mut too_big, &big.0);
+                    } else if e.is::<ForeignFork>() {
                         s.warnings.push(e.to_string());
                     } else {
                         s.failed += 1;
@@ -2136,6 +2203,16 @@ mod tests {
         );
         assert_eq!(plan.items.len(), 1);
         assert!(plan.reupload.is_empty());
+    }
+
+    #[test]
+    fn offload_never_considers_a_gzipped_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("-p");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join("a.jsonl.gz"), "x").unwrap();
+        let files = offload_files(dir.path(), &dir.path().join("codex")).unwrap();
+        assert!(files.is_empty());
     }
 
     #[cfg(unix)]

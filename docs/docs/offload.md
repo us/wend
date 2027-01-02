@@ -18,7 +18,7 @@ wend offload --older-than 90 --dry-run
 
 wend deletes a file only when all of these hold:
 
-- it is a Claude Code or Codex top-level transcript. Subagent transcripts and opencode sessions are never offloaded, because they cannot be written back;
+- it is a Claude Code or Codex top-level transcript. Subagent transcripts and opencode sessions are never offloaded, because they cannot be written back. Neither is a transcript you compressed (`.jsonl.gz`);
 - it is a regular file with a single link, not a symlink;
 - it has not been modified for at least the number of days you gave;
 - the cloud has parsed its copy, and the cloud's record of the file matches what is on disk;

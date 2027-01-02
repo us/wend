@@ -528,6 +528,9 @@ Options:
       --yes
           Confirm uploading sources this device has not uploaded before
 
+      --include-compressed
+          Also upload transcripts you compressed (.jsonl.gz)
+
   -h, --help
           Print help (see a summary with '-h')
 ```

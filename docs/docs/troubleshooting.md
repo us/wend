@@ -37,7 +37,7 @@ Without any, it ends with the places it looked in.
 
 **`warning: newest sessions may be missing`.** wend could not update its index, for example because another wend was writing to it for long, and answered from what it already had. Run the command again.
 
-**You compressed old transcripts.** `wend index` leaves `.jsonl.gz` files out and prints how many there are. `wend index --incremental --include-compressed` adds them; expect the index to grow by about three times their compressed size. The files are only read. To resume such a session, unpack it first with `gunzip -k`.
+**You compressed old transcripts.** `wend sync` leaves them out too and prints how many; `wend sync --include-compressed` uploads them (see [getting started](#cloud-getting-started)). `wend index` leaves `.jsonl.gz` files out and prints how many there are. `wend index --incremental --include-compressed` adds them; expect the index to grow by about three times their compressed size. The files are only read. To resume such a session, unpack it first with `gunzip -k`.
 
 **`--semantic` only gives keyword results.** Your build has no semantic support. The prebuilt binaries are keyword-only; see [Search](#search) for building with `--features semantic`. `wend recall` needs the same build and stops with an error otherwise.
 
