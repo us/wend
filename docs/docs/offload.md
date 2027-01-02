@@ -2,7 +2,7 @@
 
 `wend offload` is for freeing disk space. It deletes local transcripts whose copy in wend cloud is in a proven backup, and the cloud keeps that scrubbed copy. It needs a wend cloud login; see [wend cloud: getting started](#cloud-getting-started).
 
-**Today it deletes nothing.** Once a local transcript is gone, the cloud copy is the only one, so wend deletes a file only when the cloud says that this copy is in a backup that was restored as a test. wend cloud does not report that yet. Until it does, `wend offload` keeps every transcript and says how many it kept for this reason. Versions up to 0.7.6 do not ask for a backup: run `wend update` before you use the command.
+**Only what is in a backup.** Once a local transcript is gone, the cloud copy is the only one, so wend deletes a file only when the cloud says that this copy is in a backup. wend cloud is copied once a day to another machine. Each copy is opened there and checked: every database is sound, and every transcript is in it and can be read. Only then are the uploads in it marked as backed up. So a transcript you synced today can be offloaded from tomorrow on, and if no copy passes for 7 days, `wend offload` keeps everything and says how many it kept for this reason. Versions up to 0.7.6 do not ask for a backup: run `wend update` before you use the command.
 
 Because it deletes files, read this page before running it, and always start with a dry run.
 
@@ -22,7 +22,7 @@ wend deletes a file only when all of these hold:
 - it is a regular file with a single link, not a symlink;
 - it has not been modified for at least the number of days you gave;
 - the cloud has parsed its copy, and the cloud's record of the file matches what is on disk;
-- the cloud says that its copy is in a backup that passed a restore. `--yes` does not get around this;
+- the cloud says that its copy is in a backup that passed its check. `--yes` does not get around this;
 - a freshly scrubbed version of the file hashes to exactly what the cloud holds;
 - it does not contain lines inherited from a teammate's session. Those are kept, because the cloud copy has blanks where the teammate's turns were.
 

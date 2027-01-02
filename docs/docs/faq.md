@@ -2,7 +2,7 @@
 
 ## Does wend change my sessions?
 
-No. It reads your transcripts and writes its own index, your aliases (`wend name`), and, once you use the cloud, a few small state files next to your credentials file. The index file is created with owner-only permissions. The commands that can change files are the cloud ones: `wend offload` deletes local transcripts after the cloud holds a verified copy that is in a proven backup, and only when you ask it to. The cloud does not report such backups yet, so today it deletes nothing. Run it with `--dry-run` first. See [Offload](#offload).
+No. It reads your transcripts and writes its own index, your aliases (`wend name`), and, once you use the cloud, a few small state files next to your credentials file. The index file is created with owner-only permissions. The commands that can change files are the cloud ones: `wend offload` deletes local transcripts after the cloud holds a verified copy that is in a proven backup, and only when you ask it to. Run it with `--dry-run` first. See [Offload](#offload).
 
 ## Does wend send my data anywhere?
 
