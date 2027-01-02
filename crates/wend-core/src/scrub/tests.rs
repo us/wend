@@ -144,6 +144,8 @@ fn code_with_secret_names_survives_and_passwords_do_not() {
         r#"{"type":"api-request-route","credential":"unrecorded"}"#,
         // A page cursor, a file with a time in its name, a Rust symbol.
         r#""endCursor":"MjAzMC0wMS0wMlQwMzowNDowNVp8MDAwOWFCY0RlRmdIaUpr""#,
+        // The same with a UUID.
+        r#""endCursor":"MjAzMC0wMS0wMlQwMzowNDowNVp8M2YyYjhjMWEtOWQ0ZS00ZjdhLThiNmMtMWQyZTNmNGE1YjZj""#,
         "tool-output/page-2030-01-02T10-20-30-456Z.yml",
         "_RNvNtCs1abcDEF23_4core3fmt5writeXyZ9q",
     ] {
@@ -175,6 +177,15 @@ fn code_with_secret_names_survives_and_passwords_do_not() {
         (
             "x 2030-01-02T10-20-30-q7Rk2LmZ9vXc4TnB8sWd1Hf6Jg",
             "q7Rk2LmZ9vXc4TnB8sWd1Hf6Jg",
+        ),
+        // A signature behind a time: an invite or a reset link.
+        (
+            r#"{"invite":"MjAzMC0wMS0wMlQwMzowNDowNVp8dXNlcjQyfHE3UmsyTG1aOXZYYzRUbkI4c1dkMUhmNkpnUGEzWQ"}"#,
+            "MjAzMC0wMS0wMlQwMzowNDowNVp8dXNlcjQyfHE3UmsyTG1aOXZYYzRUbkI4c1dkMUhmNkpnUGEzWQ",
+        ),
+        (
+            r#"{"invite":"MjAzMC0wMS0wMlQwMzowNDowNVp8dXNlcjQyfDlmM2MxYjdhNWUyZDRmNjA4OWFiMWMzZDVlN2Y5MDEy"}"#,
+            "MjAzMC0wMS0wMlQwMzowNDowNVp8dXNlcjQyfDlmM2MxYjdhNWUyZDRmNjA4OWFiMWMzZDVlN2Y5MDEy",
         ),
         (
             "x MjAyq7Rk2LmZ9vXc4TnB8sWd1Hf6JgPa3",
