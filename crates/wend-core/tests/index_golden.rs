@@ -1489,7 +1489,9 @@ fn the_opening_is_what_was_typed_first() {
                 "isMeta",
                 "Please analyze this codebase and write it down".into(),
             ),
-            (at(9, 1), "", "fix the login bug".into()),
+            (at(9, 0), "", "[Request interrupted by user]".into()),
+            (at(9, 0), "", "[image: a.png]".into()),
+            (at(9, 1), "", "[Image #1] fix the login bug".into()),
             (
                 at(9, 2),
                 "",
@@ -1500,7 +1502,7 @@ fn the_opening_is_what_was_typed_first() {
     let pk = store.find_sessions("s", 1).unwrap()[0].pk;
     assert_eq!(
         store.first_spoken_message(pk).unwrap().as_deref(),
-        Some("fix the login bug")
+        Some("[Image #1] fix the login bug")
     );
 }
 
