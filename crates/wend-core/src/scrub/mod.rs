@@ -498,6 +498,11 @@ fn call_targets(m: &Map<String, Value>, t: &mut Targets) {
             ("arguments" | "action" | "invocation" | "params" | "input", Value::Object(inner)) => {
                 call_targets(inner, t)
             }
+            // Codex code mode: the input is JavaScript that calls the tools,
+            // `tools.exec_command({"cmd": "cat .env"})`.
+            ("input", Value::String(s)) if m.get("name").is_some_and(|n| n == "exec") => {
+                t.commands.extend(string_literals(s))
+            }
             // apply_patch (Codex `input`, opencode `patchText`): only the file
             // headers name targets.
             ("input" | "patchText", Value::String(s)) => t.paths.extend(patch_paths(s)),
@@ -510,6 +515,35 @@ fn call_targets(m: &Map<String, Value>, t: &mut Targets) {
             _ => {}
         }
     }
+}
+
+/// The quoted strings of a script, with `\\n` and quotes unescaped. A `'` or `"`
+/// string ends at the line's end, so an apostrophe in a comment hides one line
+/// at most.
+fn string_literals(script: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = script.chars();
+    while let Some(quote) = chars.next() {
+        if !matches!(quote, '"' | '\'' | '`') {
+            continue;
+        }
+        let mut literal = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => match chars.next() {
+                    Some('n') => literal.push('\n'),
+                    Some(c @ ('"' | '\'' | '`' | '/')) => literal.push(c),
+                    Some(c) => literal.extend(['\\', c]),
+                    None => {}
+                },
+                '\n' if quote != '`' => break,
+                c if c == quote => break,
+                c => literal.push(c),
+            }
+        }
+        out.push(literal);
+    }
+    out
 }
 
 fn push_strings(v: &Value, out: &mut Vec<String>) {

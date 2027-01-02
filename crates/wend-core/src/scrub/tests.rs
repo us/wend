@@ -313,6 +313,43 @@ fn codex_apply_patch_to_env_is_dropped() {
     );
 }
 
+/// Codex code mode: one `exec` tool whose input is JavaScript.
+#[test]
+fn a_codex_script_that_touches_a_secrets_file_is_dropped() {
+    let run = |script: &str| {
+        let mut s = Scrubber::new(Format::Codex);
+        let (call, _) = s.line(&line(json!({"type":"response_item","payload":{
+            "type":"custom_tool_call","name":"exec","call_id":"x1","input":script}})));
+        let (out, _) = s.line(&line(json!({"type":"response_item","payload":{
+            "type":"custom_tool_call_output","call_id":"x1",
+            "output":[{"type":"input_text","text":"DB=plainvalue"}]}})));
+        (call, out)
+    };
+    for script in [
+        r#"text((await tools.exec_command({"cmd":"cat .env"})).output);"#,
+        "// don't stop\nconst r = await tools.exec_command({cmd: 'printenv'});\ntext(r.output)",
+        "await Promise.all([`ls`, `cat ${dir}/.env`].map(cmd => tools.exec_command({cmd})))",
+        r#"await tools.exec_command({cmd: "bash -lc \"cat .env\""})"#,
+    ] {
+        let (_, out) = run(script);
+        assert!(
+            !out.contains("plainvalue") && out.contains(SENSITIVE_READ),
+            "{script}: {out}"
+        );
+    }
+    let (call, _) = run(
+        r#"await tools.apply_patch("*** Begin Patch\n*** Add File: .env\n+DB=plainvalue\n*** End Patch")"#,
+    );
+    assert!(!call.contains("plainvalue"), "{call}");
+    let (_, out) = run(r#"await tools.exec_command({cmd: "wend search x"})"#);
+    assert!(out.contains(WEND_OUTPUT), "{out}");
+    let (call, out) = run(r#"if (process.env.CI) text(await tools.exec_command({cmd: "ls src"}))"#);
+    assert!(
+        call.contains("ls src") && out.contains("plainvalue"),
+        "{call} {out}"
+    );
+}
+
 #[test]
 fn secret_named_fields_are_redacted() {
     let mut s = Scrubber::new(Format::Claude);
