@@ -46,7 +46,7 @@ The SessionEnd hook of the [Claude Code plugin](#claude-code-plugin) runs the sa
 - **Text.** Every string is checked against a large set of secret patterns, such as cloud and API keys, access tokens, JWTs, bearer tokens, private keys and URLs with credentials, plus checks for base64-encoded secrets and for high-entropy strings. A match is replaced by a marker such as `[REDACTED:rule-name]`.
 - **Tool calls.** The content of a tool call is dropped when it read or wrote a secrets file (an environment file, a key, a credentials file), printed the environment, or ran wend itself. For opencode, the input of a call that was still being written is dropped too. Images and binaries are replaced.
 
-Scrubbing never drops a transcript line, so a scrubbed session still resumes. It changes the contents of lines, not their number. Fields that are signed or encrypted are kept byte for byte, since changing them would break the session.
+Scrubbing never drops a transcript line, so a scrubbed session still resumes. It changes the contents of lines, not their number. A line that was cut in the middle of a character, after a crash or on a full disk, is uploaded empty; if a tool call is in it, wend does not upload the session. Fields that are signed or encrypted are kept byte for byte, since changing them would break the session.
 
 ## Check it first: dry run
 

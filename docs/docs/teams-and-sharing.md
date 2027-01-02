@@ -87,6 +87,8 @@ wend unshare
 | `wend team delete [TEAM]` | Delete a team with its memberships and shares (owner only). `--yes` skips the confirmation. |
 | `wend team ls [TEAM]` | List teams, members, pending invitations and shares. |
 
+If two of your teams have the same name, wend does not guess: it prints the id of each, and you use the id in place of the name.
+
 ## Commands that only run in a terminal
 
 Commands that change what you share or who can reach your account (`login`, `share`, `offload`, `web`, `devices add`, `devices revoke`, `team create`, `add`, `accept`, `remove` and `delete`, forking a teammate's session with `resume`, and `sync --yes` when it would add a source never uploaded before) refuse to run unless a person is at a terminal. The one way without a terminal is `/wend:share`, typed by you in Claude Code. This protects agents that run with pre-approved permissions, such as wend's own skills, from being talked into sharing something.
