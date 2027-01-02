@@ -485,4 +485,109 @@ fn doctor_says_how_many_sessions_only_the_index_still_holds() {
         .unwrap();
     let out = doctor();
     assert!(out.contains("index only:   2 sessions with"), "{out}");
+    // Nor is a command printed that opencode could not run. `error` names no
+    // database, which is an uninstalled opencode: its sessions are gone too.
+    let err = error(home.path(), &["resume", "ses_dropped"]);
+    assert!(err.contains("opencode cannot reopen it"), "{err}");
+}
+
+/// `run` with a wend cloud login on `server`.
+fn logged_in(home: &Path, args: &[&str], server: &str) -> (bool, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_wend"))
+        .args(args)
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("WEND_CREDENTIALS", home.join("credentials.json"))
+        .env("WEND_PROJECTS", home.join("projects"))
+        .env("WEND_CODEX_SESSIONS", home.join("codex"))
+        .env("WEND_DB", home.join("index.db"))
+        .env("WEND_OPENCODE_DB", home.join("none.db"))
+        .env("WEND_TOKEN", "t")
+        .env("WEND_SERVER", server)
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn a_deleted_transcript_the_cloud_does_not_have_is_read_from_the_index() {
+    let home = tempfile::tempdir().unwrap();
+    session(home.path(), ONE, "retry the webhook with a backoff");
+    ok(home.path(), &["index"]);
+    let file = home
+        .path()
+        .join("projects")
+        .join("-work-payments")
+        .join(format!("{ONE}.jsonl"));
+    let no_copy = fake_server(vec![
+        ("GET /v1/sessions/", r#"404 {"error":"no session"}"#.into()),
+        (
+            "GET /v1/teams",
+            r#"{"me":"a@x.io","pending_for_me":[],"teams":[]}"#.into(),
+        ),
+    ]);
+
+    // Packed beside its path is on this machine: the cloud is not asked.
+    std::fs::rename(&file, file.with_extension("jsonl.gz")).unwrap();
+    let (ok_, out, err) = logged_in(home.path(), &["show", "11111111"], &no_copy.0);
+    assert!(ok_ && out.contains("retry the webhook"), "{out}{err}");
+    assert!(no_copy.1.lock().unwrap().is_empty());
+
+    std::fs::remove_file(file.with_extension("jsonl.gz")).unwrap();
+    let (ok_, out, err) = logged_in(home.path(), &["show", "11111111"], &no_copy.0);
+    assert!(ok_ && out.contains("retry the webhook"), "{out}{err}");
+    assert_eq!(err, "");
+    assert!(!no_copy.1.lock().unwrap().is_empty());
+
+    let (ok_, out, err) = logged_in(home.path(), &["resume", "11111111"], &no_copy.0);
+    assert!(!ok_ && out.is_empty(), "{out}{err}");
+    assert!(err.contains("no longer on disk"), "{err}");
+    assert!(err.contains("wend show --local 11111111"), "{err}");
+    assert!(!err.contains("--cloud"), "{err}");
+
+    // Anything but "no copy" is said, not papered over.
+    let refused = fake_server(vec![("GET ", r#"401 {}"#.into())]);
+    for (server, said) in [
+        (refused.0.as_str(), "not authorized"),
+        ("http://127.0.0.1:1", "unreachable"),
+    ] {
+        for cmd in ["show", "resume"] {
+            let (ok_, out, err) = logged_in(home.path(), &[cmd, "11111111"], server);
+            assert!(!ok_ && out.is_empty(), "{cmd}: {out}{err}");
+            assert!(err.contains(said), "{cmd}: {err}");
+        }
+    }
+
+    // Asked for the cloud by name, the answer is the cloud's.
+    let (ok_, _, err) = logged_in(home.path(), &["show", "--cloud", "11111111"], &no_copy.0);
+    assert!(!ok_, "{err}");
+}
+
+#[test]
+fn resume_prints_no_command_for_a_codex_rollout_that_is_gone() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("codex").join("2026");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("rollout-2026-06-10T10-00-00-{ONE}.jsonl"));
+    let lines = [
+        serde_json::json!({"type":"session_meta","payload":{"session_id":ONE,"cwd":"/work"}}),
+        serde_json::json!({"type":"response_item","timestamp":"2026-06-10T10:00:00.000Z",
+            "payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"retry it"}]}}),
+    ];
+    std::fs::write(&file, format!("{}\n{}\n", lines[0], lines[1])).unwrap();
+    ok(home.path(), &["index"]);
+    // Codex packs old rollouts: still on this machine.
+    let packed = zstd::encode_all(&std::fs::read(&file).unwrap()[..], 0).unwrap();
+    std::fs::write(file.with_extension("jsonl.zst"), packed).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert!(ok(home.path(), &["resume", ONE]).contains("codex resume"));
+    std::fs::remove_file(file.with_extension("jsonl.zst")).unwrap();
+    let err = error(home.path(), &["resume", ONE]);
+    assert!(err.contains("Codex cannot reopen it"), "{err}");
 }
