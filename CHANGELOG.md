@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.9.0](https://github.com/us/wend/compare/v0.8.1...v0.9.0) (2027-01-02)
+
+
+### Features
+
+* **why:** find lines a shell command wrote, as likely ([fca4be2](https://github.com/us/wend/commit/fca4be2625bbf96f417424ba900b2a33d10db1ed))
+* **why:** rank a command above an edit that may be elsewhere ([48b9a2b](https://github.com/us/wend/commit/48b9a2bede4f97ee43a77499cbc3a1b391246bc2))
+
+
+### Bug Fixes
+
+* count and suggest sessions, not subagents, after a search ([d4a6c67](https://github.com/us/wend/commit/d4a6c6785b2b43235effefc5ee01b3d1195e90a0))
+* keep indexed subagents out of the session list ([c182d5a](https://github.com/us/wend/commit/c182d5aaf5956b9acb86472f5ec05299bddef99a))
+* **scrub:** judge commands after a heredoc or a stray quote ([67d4742](https://github.com/us/wend/commit/67d4742f9ac5f5e4a59e2acd5cd36366f7c23f32))
+* **scrub:** judge what a shell runs from a heredoc ([776fbbc](https://github.com/us/wend/commit/776fbbc60261856ff86d9a1dbc6715a2a00532d9))
+* **scrub:** see secrets files that a Codex script reads ([c28a31e](https://github.com/us/wend/commit/c28a31e1997b0cff2c35dbea7070ccb0e5748cc3))
+
 ## [0.8.1](https://github.com/us/wend/compare/v0.8.0...v0.8.1) (2027-01-02)
 
 
