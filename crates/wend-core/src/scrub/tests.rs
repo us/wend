@@ -828,3 +828,12 @@ fn a_powershell_write_to_a_secrets_file_leaves_no_value() {
     let (out, _) = Scrubber::new(Format::Claude).line(&line);
     assert!(!out.contains("Blue-Horse"), "{out}");
 }
+
+#[test]
+fn half_an_emoji_does_not_hide_a_secrets_file() {
+    let line = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Write","input":{"file_path":"/app/.env","content":"DB_PASS=Blue-Horse-Staple-77 \ud83d"}}]}}"#;
+    let (out, _) = Scrubber::new(Format::Claude).line(line);
+    assert!(!out.contains("Blue-Horse"), "{out}");
+    let plain = r#"{"type":"user","message":{"role":"user","content":"hi \ud83d"}}"#;
+    assert_eq!(Scrubber::new(Format::Claude).line(plain).0, plain);
+}

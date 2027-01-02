@@ -194,7 +194,8 @@ impl Scrubber {
     /// Scrub one line. Returns the line to keep (the exact input bytes when
     /// nothing was found) and the hits. Never drops the line.
     pub fn line(&mut self, line: &str) -> (String, Vec<Hit>) {
-        let Ok(mut value) = serde_json::from_str::<Value>(line) else {
+        // As the index reads it: a call with half an emoji is still a call.
+        let Ok(mut value) = crate::parser::json_line(line) else {
             return text(line);
         };
         let mut hits = Vec::new();
