@@ -59,7 +59,8 @@ fn indexed_subagents_stay_part_of_their_parent() {
     let tree = wend(home, &["tree"]);
     assert!(start.contains("1 session on this machine"), "{start}");
 
-    wend(home, &["index", "--include-subagents"]);
+    let said = wend(home, &["index", "--include-subagents"]);
+    assert!(said.contains("2 in all, 1 of them subagents"), "{said}");
     assert_eq!(wend(home, &[]), start);
     assert_eq!(wend(home, &["tree"]), tree);
     let doctor = wend(home, &["doctor"]);
@@ -70,6 +71,9 @@ fn indexed_subagents_stay_part_of_their_parent() {
 
     let hit = wend(home, &["search", "quetzal"]);
     assert!(hit.contains("agent-a1, a subagent of 5b0c2f7e"), "{hit}");
+
+    let none = wend(home, &["search", "albatross"]);
+    assert!(none.contains("in 1 session"), "{none}");
 
     let out = run(home, &["resume", "agent-a1"]);
     assert!(!out.status.success());
