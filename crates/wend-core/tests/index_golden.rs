@@ -875,6 +875,41 @@ fn a_deleted_session_leaves_no_text_in_the_index() {
     );
 }
 
+/// A full-text segment per message made a first index spend its time merging.
+#[test]
+fn a_session_goes_into_the_full_text_index_in_few_pieces() {
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join("p");
+    std::fs::create_dir_all(projects.join("-work")).unwrap();
+    let lines: String = (0..1001)
+        .map(|n| {
+            said(
+                &format!("u{n}"),
+                "user",
+                n % 60,
+                &format!("question number{n}"),
+            )
+        })
+        .collect();
+    std::fs::write(projects.join("-work/s1.jsonl"), lines).unwrap();
+    let db = dir.path().join("index.db");
+    let mut store = Store::open(&db).unwrap();
+    index_all(&mut store, &projects, false).unwrap();
+    assert!(finds(&store, "number0") && finds(&store, "number1000"));
+    assert_eq!(store.message_count().unwrap(), 1001);
+    store.fts_integrity_check().unwrap();
+
+    let raw = rusqlite::Connection::open(&db).unwrap();
+    let segments: i64 = raw
+        .query_row(
+            "SELECT count(DISTINCT segid) FROM messages_fts_idx",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(segments, 2, "one per thousand messages");
+}
+
 /// Cost on a 104k-message index (1000 sessions of 100 messages and two of
 /// 2000, 30 words each from a 5000-word vocabulary): a re-index of one
 /// session, a deletion (with its `optimize`) of 100 and of 2000 messages,
