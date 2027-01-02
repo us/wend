@@ -489,23 +489,30 @@ const ID_PREFIXES: &[&str] = &[
 /// (base64 of a time and an id), or a file name with a time. Text beside the
 /// time that could be a key of its own keeps the token suspicious.
 fn is_dated(s: &[u8]) -> bool {
-    static TIMES: OnceLock<[Regex; 2]> = OnceLock::new();
-    let [cursor, file] = TIMES.get_or_init(|| {
+    static TIMES: OnceLock<[Regex; 3]> = OnceLock::new();
+    let [cursor, file, uuid] = TIMES.get_or_init(|| {
         [
-            r"^20[0-9]{2}-[0-9]{2}-[0-9]{2}T",
+            r"^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:.Z+-]*",
             r"20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}",
+            r"^(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
         ]
         .map(|re| Regex::new(re).expect("time"))
     });
-    let head = base64::engine::general_purpose::STANDARD.decode(&s[..s.len().min(16)]);
-    if head.is_ok_and(|h| cursor.is_match(&h)) {
-        return true;
-    }
     let may_be_key = |part: &[u8]| {
         part.len() >= 16
             && part.iter().any(u8::is_ascii_digit)
             && part.iter().any(u8::is_ascii_alphabetic)
     };
+    // The id of a cursor is short or a UUID; anything longer may be a signature.
+    let engine = base64::engine::general_purpose::STANDARD_NO_PAD;
+    let end = s.iter().rposition(|b| *b != b'=').map_or(0, |i| i + 1);
+    if let Ok(text) = engine.decode(&s[..end]) {
+        if let Some(time) = cursor.find(&text) {
+            return text[time.end()..]
+                .split(|b| matches!(b, b'|' | b',' | b':' | b' '))
+                .all(|part| part.len() < 16 || uuid.is_match(part));
+        }
+    }
     file.find(s)
         .is_some_and(|m| !may_be_key(&s[..m.start()]) && !may_be_key(&s[m.end()..]))
 }
