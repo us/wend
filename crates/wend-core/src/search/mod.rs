@@ -151,9 +151,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("projects/-p");
         std::fs::create_dir_all(&project).unwrap();
-        let file = project.join("basic_session.jsonl");
         std::fs::write(
-            &file,
+            project.join("basic_session.jsonl"),
             include_str!("../../../../fixtures/basic_session.jsonl"),
         )
         .unwrap();
@@ -164,11 +163,11 @@ mod tests {
 
         let snapshot = reader.snapshot().unwrap();
         let filters = SearchFilters::default();
-        let (id, _) = reader
+        let (id, hit) = reader
             .search_raw("gradient", 1, &filters)
             .unwrap()
             .remove(0);
-        assert!(writer.delete_session_file(&file.to_string_lossy()).unwrap());
+        assert!(writer.delete_session_file(&hit.file_path).unwrap());
         assert!(reader
             .excerpt("gradient", id)
             .unwrap()
