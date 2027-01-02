@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.7.8](https://github.com/us/wend/compare/v0.7.7...v0.7.8) (2027-01-02)
+
+
+### Bug Fixes
+
+* **cli:** ask git in the folder of the file ([9266336](https://github.com/us/wend/commit/9266336c9bf434ab3d5a3887098b955a32b07631))
+* **cli:** say what is true about new files and compactions ([bcf0ee2](https://github.com/us/wend/commit/bcf0ee20534be09a914465f8ee05f1b7df157bde))
+* **index:** read a message that holds half an emoji ([eac1a3a](https://github.com/us/wend/commit/eac1a3adb1828cdc1007a925c7f4605aa5d201fc))
+* **scrub:** cover the Windows shells ([53d9ac4](https://github.com/us/wend/commit/53d9ac44b55b59c9969f1dd192e1d51863470762))
+* **scrub:** judge a call that holds half an emoji ([18a789b](https://github.com/us/wend/commit/18a789b7f4f132c74d49726585ecdae70b7be266))
+* **scrub:** keep back what either reading of a quote names ([150c980](https://github.com/us/wend/commit/150c980c4baff7676da8d0cb7fa6721c494e6982))
+* **scrub:** know secrets files by their Windows paths ([915c7bc](https://github.com/us/wend/commit/915c7bc92b68a9827ed8d0d912cc6b858e2d5863))
+* **scrub:** leave code with secret-like names as it is ([78b22a2](https://github.com/us/wend/commit/78b22a20d07291420767e788245845960c13c276))
+* **search:** show every session that matches ([abc5b07](https://github.com/us/wend/commit/abc5b0777b5f7830b0aba4bd7d8a855d908abe3a))
+* **sync:** leave a torn line out of the upload ([b753940](https://github.com/us/wend/commit/b753940721c1e554b8429f6b57f01455f093d159))
+* **sync:** upload a session that has one broken byte ([040093a](https://github.com/us/wend/commit/040093a497aad5f2fa7b3dd308e0abb9a1492ab5))
+* **team:** ask which team when two share a name ([4320f69](https://github.com/us/wend/commit/4320f698952738cba7a87ddd4b3038693d632a92))
+* **team:** name the owner of each team that shares a name ([58720d0](https://github.com/us/wend/commit/58720d0b3c05a422302b2460324a6cd98f752d72))
+
+
+### Performance
+
+* **index:** write a session's messages in batches ([1252249](https://github.com/us/wend/commit/1252249b6c8279ffde684f3f8d80032f152e382c))
+* **search:** cut excerpts only for the results you see ([e5fcb4b](https://github.com/us/wend/commit/e5fcb4bbeec6e77bdd4ed3e69af751f599258b86))
+
 ## [0.7.7](https://github.com/us/wend/compare/v0.7.6...v0.7.7) (2027-01-01)
 
 
