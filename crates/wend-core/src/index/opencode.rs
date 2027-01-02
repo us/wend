@@ -181,7 +181,7 @@ fn read_v2_messages(
     let mut out = Vec::new();
     // A malformed row is skipped; it never drops the whole session.
     for (role, ts, data, id) in rows.flatten() {
-        let v: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+        let v: Value = crate::parser::json_line(&data).unwrap_or(Value::Null);
         out.push(v2_message(
             role,
             ts,
@@ -211,7 +211,7 @@ fn part_rows(
     })?;
     let mut out: HashMap<String, Vec<Value>> = HashMap::new();
     for (message, data) in rows.flatten() {
-        if let Ok(part) = serde_json::from_str(&data) {
+        if let Ok(part) = crate::parser::json_line(&data) {
             out.entry(message).or_default().push(part);
         }
     }
@@ -277,7 +277,7 @@ fn read_messages(conn: &Connection, session_id: &str) -> crate::error::Result<Ve
     }
     let mut out = Vec::with_capacity(ids.len());
     for (mid, data, ts) in ids {
-        let v: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+        let v: Value = crate::parser::json_line(&data).unwrap_or(Value::Null);
         let role = v
             .get("role")
             .and_then(Value::as_str)
@@ -301,7 +301,7 @@ fn read_messages(conn: &Connection, session_id: &str) -> crate::error::Result<Ve
             })?;
             for row in prows {
                 let (pts, data) = row?;
-                let pv: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+                let pv: Value = crate::parser::json_line(&data).unwrap_or(Value::Null);
                 parts.push((pts, data, pv));
             }
         }
