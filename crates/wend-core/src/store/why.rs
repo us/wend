@@ -380,7 +380,7 @@ fn lines_with(path: &str, word: &str, mut f: impl FnMut(usize, serde_json::Value
         if !line.contains(word) {
             continue;
         }
-        if let Ok(v) = serde_json::from_str(&line) {
+        if let Ok(v) = crate::parser::json_line(&line) {
             f(i + 1, v);
         }
     }

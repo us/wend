@@ -103,7 +103,7 @@ pub fn parse_codex_reader<R: BufRead>(reader: R) -> CodexFile {
     let mut primary: Vec<(usize, Routed)> = Vec::new();
     let mut fallback: Vec<(usize, Routed)> = Vec::new();
     for (line_no, line) in &lines {
-        let value: Value = match serde_json::from_str(line) {
+        let value = match crate::parser::json_line(line) {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!(%line_no, error = %e, "corrupt json line, skipping");

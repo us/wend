@@ -79,7 +79,7 @@ pub fn parse_reader<R: BufRead>(reader: R) -> ParsedFile {
         if line.trim().is_empty() {
             continue;
         }
-        match serde_json::from_str::<serde_json::Value>(&line) {
+        match json_line(&line) {
             Ok(value) => out.records.push((line_no, routing::route(&value, line_no))),
             Err(e) => {
                 tracing::warn!(line_no, error = %e, "corrupt json line, skipping");
@@ -93,11 +93,58 @@ pub fn parse_reader<R: BufRead>(reader: R) -> ParsedFile {
     out
 }
 
+/// One JSON record as an agent wrote it. JavaScript writes a text cut inside an
+/// emoji with half of its `\uXXXX` pair, which serde refuses: that half becomes
+/// U+FFFD, the rest of the record is read.
+pub(crate) fn json_line(line: &str) -> serde_json::Result<serde_json::Value> {
+    serde_json::from_str(line).or_else(|e| match whole_pairs(line) {
+        Some(fixed) => serde_json::from_str(&fixed),
+        None => Err(e),
+    })
+}
+
+/// `line` with each unpaired surrogate escape replaced; `None` without one.
+fn whole_pairs(line: &str) -> Option<String> {
+    let unit = |at: usize| {
+        let hex = line.get(at..at + 6)?.strip_prefix("\\u")?;
+        u16::from_str_radix(hex, 16).ok()
+    };
+    let (mut out, mut from, mut at) = (String::new(), 0, 0);
+    while let Some(i) = line[at..].find('\\') {
+        at += i;
+        at += match (unit(at), unit(at + 6)) {
+            (Some(0xD800..=0xDBFF), Some(0xDC00..=0xDFFF)) => 12,
+            (Some(0xD800..=0xDFFF), _) => {
+                out += &line[from..at];
+                out += "\\ufffd";
+                from = at + 6;
+                6
+            }
+            // Any other escape: the character after the backslash goes with it.
+            _ => 1 + line[at + 1..].chars().next().map_or(0, char::len_utf8),
+        };
+    }
+    (from > 0).then(|| out + &line[from..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::Routed;
     use std::io::Cursor;
+
+    #[test]
+    fn half_an_emoji_does_not_cost_the_message() {
+        // What JavaScript writes for a text cut inside an emoji.
+        let line = r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"zebra \ud83d and \ude00, whole \ud83d\ude00, written \\ud83d"}}"#;
+        let parsed = parse_reader(Cursor::new(line));
+        assert_eq!(parsed.skipped_count(), 0);
+        let v = json_line(line).unwrap();
+        assert_eq!(
+            v["message"]["content"],
+            "zebra \u{fffd} and \u{fffd}, whole \u{1f600}, written \\ud83d"
+        );
+    }
 
     #[test]
     fn tolerates_corrupt_and_blank_lines() {
