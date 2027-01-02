@@ -9,6 +9,8 @@ pub struct Seen {
     pub line: String,
     pub headers: String,
     pub body: String,
+    /// The body's bytes as sent.
+    pub raw: Vec<u8>,
 }
 
 /// Answers by request line prefix (a reply `"409 {...}"` sets the status);
@@ -45,6 +47,7 @@ pub fn fake_server(replies: Vec<(&'static str, String)>) -> (String, Arc<Mutex<V
                 line: first.clone(),
                 headers,
                 body: String::from_utf8_lossy(&body).into_owned(),
+                raw: body,
             });
             let reply = replies
                 .iter()

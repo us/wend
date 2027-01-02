@@ -166,7 +166,7 @@ fn cloud(invite: &str) -> Result<()> {
     };
     if upload && new {
         println!("\nThis machine: uploading...");
-        crate::sync::sync(false, true, false)?;
+        crate::sync::sync(false, true, false, false)?;
     }
     set_up
 }

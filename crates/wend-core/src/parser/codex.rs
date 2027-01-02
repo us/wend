@@ -47,12 +47,16 @@ pub fn parse_codex_file(path: &Path) -> crate::error::Result<CodexFile> {
 /// transcript wend reads at all).
 const MAX_ROLLOUT: u64 = 1 << 30;
 
-/// The rollout's JSONL from an already opened file: decompressed when the
-/// name ends in `.zst`, as is otherwise. Past the cap, reads fail instead of
+/// The transcript's JSONL from an already opened file: decompressed when the
+/// name ends in `.zst` (a rollout) or `.gz` (a Claude Code transcript the
+/// person packed), as is otherwise. Past the cap, reads fail instead of
 /// ending early, so a cut-off text is never hashed, uploaded or offloaded.
 pub fn rollout_reader(path: &Path, file: std::fs::File) -> std::io::Result<Box<dyn Read>> {
     if path.extension().is_some_and(|e| e == "zst") {
         let decoder = zstd::stream::read::Decoder::new(file)?;
+        Ok(Box::new(Capped(decoder.take(MAX_ROLLOUT + 1))))
+    } else if path.extension().is_some_and(|e| e == "gz") {
+        let decoder = flate2::read::MultiGzDecoder::new(file);
         Ok(Box::new(Capped(decoder.take(MAX_ROLLOUT + 1))))
     } else {
         Ok(Box::new(file))

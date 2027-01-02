@@ -76,6 +76,10 @@ The first time a source is uploaded from this device, wend lists it and asks you
 
 In a script, `wend sync --yes` confirms for you, but only once you have run the dry run and read it.
 
+### Transcripts you compressed
+
+If you gzipped old Claude Code transcripts (`.jsonl.gz`, main or subagent), `wend sync` skips them and says how many. `wend sync --include-compressed` uploads them too. They are scrubbed like any other, count for the same confirmation, and show up in the dry run. Each is the same session as its plain `.jsonl`: packing a transcript you already synced adds no second copy, a session you deleted in the cloud stays deleted, and when both files are there the plain one is uploaded. Background sync leaves compressed files alone, and `wend offload` never deletes them. `wend resume --cloud ID` brings such a session back as a plain `.jsonl`.
+
 ## Use the cloud
 
 Once you are logged in:

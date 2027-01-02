@@ -475,6 +475,9 @@ pub enum Command {
         /// one at a time, output to a log file.
         #[arg(long, hide = true)]
         background: bool,
+        /// Also upload transcripts you compressed (.jsonl.gz).
+        #[arg(long, conflicts_with = "background")]
+        include_compressed: bool,
     },
     /// Delete local transcripts that wend cloud holds a proven backup of.
     Offload {
