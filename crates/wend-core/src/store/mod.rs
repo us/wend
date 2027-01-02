@@ -270,6 +270,9 @@ impl Store {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", true)?; // required for ON DELETE CASCADE
         conn.pragma_update(None, "temp_store", "MEMORY")?;
+        // 64 MB: with the default of 2 MB a large index is read from the disk
+        // again and again while it is written.
+        conn.pragma_update(None, "cache_size", -65536)?;
         // Zero what a delete frees (rows, and the FTS segments an `optimize`
         // replaces), so a deleted session's text does not linger in free
         // space.
@@ -1119,34 +1122,51 @@ fn write_session(tx: &Connection, s: &AssembledSession) -> Result<()> {
     let session_fk = tx.last_insert_rowid();
 
     {
+        // Rows go in a thousand at a time, by way of a table in memory: the
+        // full-text index writes a segment of its own for every statement that
+        // fires its trigger, and merging one per message was most of the work.
+        tx.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS new_messages(session_fk, uuid, parent_uuid, line_no,
+                    source_file, type, subtype, role, ts, cwd, content_json, text_for_fts,
+                    is_sidechain, is_compact_summary, is_meta)",
+        )?;
         let mut stmt = tx.prepare_cached(
-            "INSERT INTO messages(session_fk, uuid, parent_uuid, line_no, source_file,
-                    type, subtype, role, ts, cwd, content_json, text_for_fts,
-                    is_sidechain, is_compact_summary, is_meta)
+            "INSERT INTO temp.new_messages
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
         )?;
-        for m in &s.messages {
-            let content_json = serde_json::to_string(&m.blocks).unwrap_or_default();
-            // The harness flag, or meta-looking text (rows without the flag).
-            let is_meta = m.is_meta
-                || (m.role.as_deref() == Some("user") && why::is_meta(&why::text_of(&m.blocks)));
-            stmt.execute(params![
-                session_fk,
-                m.uuid,
-                m.parent_uuid,
-                m.line_no as i64,
-                s.file_path,
-                m.rec_type,
-                m.subtype,
-                m.role,
-                m.ts,
-                m.cwd,
-                content_json,
-                m.fts_text,
-                m.is_sidechain as i64,
-                m.is_compact_summary as i64,
-                is_meta as i64
-            ])?;
+        for rows in s.messages.chunks(1000) {
+            for m in rows {
+                let content_json = serde_json::to_string(&m.blocks).unwrap_or_default();
+                // The harness flag, or meta-looking text (rows without the flag).
+                let is_meta = m.is_meta
+                    || (m.role.as_deref() == Some("user")
+                        && why::is_meta(&why::text_of(&m.blocks)));
+                stmt.execute(params![
+                    session_fk,
+                    m.uuid,
+                    m.parent_uuid,
+                    m.line_no as i64,
+                    s.file_path,
+                    m.rec_type,
+                    m.subtype,
+                    m.role,
+                    m.ts,
+                    m.cwd,
+                    content_json,
+                    m.fts_text,
+                    m.is_sidechain as i64,
+                    m.is_compact_summary as i64,
+                    is_meta as i64
+                ])?;
+            }
+            tx.execute(
+                "INSERT INTO messages(session_fk, uuid, parent_uuid, line_no, source_file,
+                        type, subtype, role, ts, cwd, content_json, text_for_fts,
+                        is_sidechain, is_compact_summary, is_meta)
+                     SELECT * FROM temp.new_messages ORDER BY rowid",
+                [],
+            )?;
+            tx.execute("DELETE FROM temp.new_messages", [])?;
         }
     }
     // Edit spans (`why`): Claude Code only, the one source with edit data.
