@@ -410,11 +410,13 @@ fn run(args: Cli) -> Result<()> {
             }
             let to_team = team.is_some() || member.is_some();
             // Logged in: the local copy wins when this machine has the session
-            // (fresher, unscrubbed); then your cloud; then your teams.
-            if cloud
-                || to_team
-                || (!local && !recovered && cloud::logged_in() && !on_this_machine(&id))
-            {
+            // (fresher, unscrubbed); then your cloud; then your teams. A session
+            // the cloud does not have is read from the index when it is there.
+            let asked = cloud || to_team;
+            'cloud: {
+                if !asked && (local || recovered || !cloud::logged_in() || on_this_machine(&id)) {
+                    break 'cloud;
+                }
                 sync::spawn_background();
                 let client = cloud::Client::load()?;
                 let own = if to_team {
@@ -426,6 +428,9 @@ fn run(args: Cli) -> Result<()> {
                         Err(e) => return Err(e),
                     }
                 };
+                if own.is_none() && !asked && indexed(&id) {
+                    break 'cloud;
+                }
                 let (fetched, teammate) = match own {
                     Some(s) => (s, None),
                     None => {
@@ -537,7 +542,12 @@ fn run(args: Cli) -> Result<()> {
             yes,
         } => {
             let to_team = team.is_some() || member.is_some();
-            if cloud || to_team || (!local && cloud::logged_in() && !on_this_machine(&id)) {
+            let asked = cloud || to_team;
+            let mut no_copy = false;
+            'cloud: {
+                if !asked && (local || !cloud::logged_in() || on_this_machine(&id)) {
+                    break 'cloud;
+                }
                 // The catch-up sync starts only after the transcript is
                 // written: a fork must not wait behind it for the sync lock.
                 let client = cloud::Client::load()?;
@@ -550,6 +560,10 @@ fn run(args: Cli) -> Result<()> {
                         Err(e) => return Err(e),
                     }
                 };
+                if own.is_none() && !asked && indexed(&id) {
+                    no_copy = true;
+                    break 'cloud;
+                }
                 let Some((sess, written)) = own else {
                     match team::resume(&client, &id, team.as_deref(), member.as_deref(), cwd, yes)?
                     {
@@ -580,37 +594,59 @@ fn run(args: Cli) -> Result<()> {
             // The agent only finds the plain file.
             let mut path = store.session_file_path(sess.pk)?;
             // Claude Code deletes old transcripts; the index keeps their text.
-            if let Some(p) = path
-                .clone()
-                .filter(|p| sess.source == "claude" && missing(p))
-            {
+            if let Some(p) = path.clone().filter(|p| missing(p) || gone(p)) {
                 // A moved transcript leaves its old row behind: take the one still there.
                 let mut moved = None;
                 for other in store.find_sessions(&sess.session_id, 25)? {
-                    let there = store.session_file_path(other.pk)?.filter(|p| !missing(p));
+                    let there = store
+                        .session_file_path(other.pk)?
+                        .filter(|p| !missing(p) && !gone(p));
                     if other.session_id == sess.session_id && there.is_some() {
                         moved = Some((other, there));
                         break;
                     }
                 }
-                let gz = format!("{p}.gz");
                 if let Some(found) = moved {
                     (sess, path) = found;
-                } else if !missing(&gz) {
-                    path = Some(gz);
-                } else {
+                } else if gone(&p) {
                     let id = render::safe(short(&sess.session_id));
                     let logged_in = cloud::logged_in();
                     // With a login, `show` would ask the cloud for it.
                     let local = if logged_in { "--local " } else { "" };
-                    let cloud = if logged_in || sync::is_offloaded(std::path::Path::new(&p))? {
+                    let (what, agent) = match sess.source.as_str() {
+                        "opencode" => (
+                            "this session is no longer in opencode's database",
+                            "opencode",
+                        ),
+                        "codex" => (
+                            "the transcript of this session is no longer on disk",
+                            "Codex",
+                        ),
+                        _ => (
+                            "the transcript of this session is no longer on disk",
+                            "Claude Code",
+                        ),
+                    };
+                    // The cloud reopens no opencode session.
+                    let cloud = if no_copy || sess.source == "opencode" {
+                        String::new()
+                    } else if sync::is_offloaded(std::path::Path::new(&p))? {
                         format!("\na copy in wend cloud can be reopened: wend resume --cloud {id}")
+                    } else if logged_in {
+                        format!(
+                            "\nif wend cloud has a copy, this reopens it: wend resume --cloud {id}"
+                        )
                     } else {
                         String::new()
                     };
                     anyhow::bail!(
-                        "the transcript of this session is no longer on disk, so Claude Code cannot reopen it\nwend still has its text: wend show {local}{id}{cloud}"
+                        "{what}, so {agent} cannot reopen it\nwend still has its text: wend show {local}{id}{cloud}"
                     );
+                } else if p.ends_with(".jsonl.gz") {
+                    // Unpacked since it was indexed.
+                    path = None;
+                } else if sess.source == "claude" {
+                    path = Some(format!("{p}.gz"));
                 }
             }
             if let Some(gz) = path.filter(|p| p.ends_with(".jsonl.gz")) {
@@ -1074,10 +1110,15 @@ fn on_this_machine(id: &str) -> bool {
         return !found.is_empty();
     };
     match store.session_file_path(one.pk) {
-        Ok(Some(p)) if p.starts_with("opencode:") => true,
-        Ok(Some(p)) => std::path::Path::new(&p).exists(),
+        Ok(Some(p)) => !gone(&p),
         _ => false,
     }
+}
+
+fn indexed(id: &str) -> bool {
+    fresh::open()
+        .and_then(|store| Ok(store.find_sessions(id, 1)?))
+        .is_ok_and(|found| !found.is_empty())
 }
 
 /// Print search hits (local and cloud share the format).
