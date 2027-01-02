@@ -220,6 +220,26 @@ impl Teams {
         }
     }
 
+    /// The invite named, by team id or name.
+    fn waiting(&self, a: &str) -> Result<&PendingForMe> {
+        if let Some(p) = self.pending_for_me.iter().find(|p| p.team_id == a) {
+            return Ok(p);
+        }
+        let named: Vec<_> = self.pending_for_me.iter().filter(|p| p.team == a).collect();
+        match named.as_slice() {
+            [one] => Ok(one),
+            [] => bail!("no team named '{a}' is waiting for you"),
+            many => bail!(
+                "{}",
+                same_name(
+                    a,
+                    many.iter()
+                        .map(|p| format!("{} (from {})", p.team_id, p.added_by))
+                )
+            ),
+        }
+    }
+
     /// The team named (by name or id), or the only one the caller is in.
     fn pick(&self, arg: Option<&str>) -> Result<&Team> {
         if let Some(a) = arg.filter(|a| !a.is_empty()) {
@@ -231,8 +251,14 @@ impl Teams {
             if let Some(p) = self.pending_for_me.iter().find(|p| p.team_id == a) {
                 bail!("{}", accept_hint(p));
             }
-            if let Some(t) = self.teams.iter().find(|t| t.name == a) {
-                return Ok(t);
+            let named: Vec<&Team> = self.teams.iter().filter(|t| t.name == a).collect();
+            match named.as_slice() {
+                [] => {}
+                [one] => return Ok(one),
+                many => bail!(
+                    "{}",
+                    same_name(a, many.iter().map(|t| format!("{} ({})", t.id, t.role)))
+                ),
             }
             if let Some(p) = self.pending_for_me.iter().find(|p| p.team == a) {
                 bail!("{}", accept_hint(p));
@@ -257,6 +283,14 @@ impl Teams {
             ),
         }
     }
+}
+
+/// Teams of two owners may share a name: the caller says which one is meant.
+fn same_name(name: &str, ids: impl Iterator<Item = String>) -> String {
+    format!(
+        "several teams are named '{name}'; use the id instead: {}",
+        ids.collect::<Vec<_>>().join(", ")
+    )
 }
 
 /// The argument a printed command should name: the id the server returned
@@ -386,11 +420,7 @@ pub fn run(action: TeamAction) -> Result<()> {
         TeamAction::Accept { team } => {
             let all = teams(&client)?;
             let p = match team.as_deref() {
-                Some(a) => all
-                    .pending_for_me
-                    .iter()
-                    .find(|p| p.team == a || p.team_id == a)
-                    .ok_or_else(|| anyhow!("no team named '{a}' is waiting for you"))?,
+                Some(a) => all.waiting(a)?,
                 None => match all.pending_for_me.as_slice() {
                     [one] => one,
                     [] => bail!(
@@ -1853,6 +1883,25 @@ pub(crate) mod tests {
             "--team 7 is the id"
         );
         assert_eq!(all.pick(Some("9")).unwrap().name, "7");
+        // Two people may each have made a team of one name: never a guess.
+        let two: Teams = serde_json::from_value(json!({
+            "teams": [
+                {"id": 3, "name": "backend", "role": "member"},
+                {"id": 8, "name": "backend", "role": "owner"}
+            ],
+            "pending_for_me": [
+                {"team_id": 5, "team": "web", "added_by": "a@x.io"},
+                {"team_id": 6, "team": "web", "added_by": "b@x.io"},
+                {"team_id": 11, "team": "6", "added_by": "c@x.io"}
+            ]
+        }))
+        .unwrap();
+        let err = two.pick(Some("backend")).err().unwrap().to_string();
+        assert!(err.contains("3 (member), 8 (owner)"), "{err}");
+        assert_eq!(two.pick(Some("8")).unwrap().role, "owner");
+        let err = two.waiting("web").err().unwrap().to_string();
+        assert!(err.contains("5 (from a@x.io), 6 (from b@x.io)"), "{err}");
+        assert_eq!(two.waiting("6").unwrap().team, "web");
         assert_eq!(
             all.pick(Some("core")).unwrap().id,
             "7",
