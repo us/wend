@@ -27,6 +27,22 @@ When that message was only a short go-ahead, or was typed while the agent was al
 
 A line typed or pasted again is not the session's: when the same line already stood elsewhere in the file and nothing else in the commit points to a session, wend lists candidates and confirms none.
 
+## Lines a subagent wrote
+
+Subagents write their own transcripts, which are not in the index. `wend why` reads them when you ask, and parses only those where an edit of that file holds your line, at most 50, the nearest to the commit. The line's text is used for this on your machine only.
+
+The answer names the session that started the subagent, since that is the one you can open:
+
+```text
+written by a subagent of session d4e5f6a7-4444-4ddd-8ddd-000000000004 (you, 2026-11-01)  [claude|services] Add a retry budget
+```
+
+`asked:` is then what you had last typed in that session when the subagent started, and the `before the edit` text is the subagent's own. With `--json` the hit has a `subagent` object: its `id`, transcript `file` and `task`. If the session itself is not in the index, the subagent's transcript path is shown instead of a `wend show` command.
+
+How far back this reaches: as far as the transcripts on your disk. Claude Code deletes them after 30 days by default (its `cleanupPeriodDays` setting). Your main sessions stay in wend's index after that, subagent transcripts do not, unless you ran `wend index --include-subagents` while they were still there. Compressed (`.jsonl.gz`) subagent files are not read.
+
+Subagent sessions that you or a teammate uploaded to wend cloud are shown under their own `agent-` id.
+
 If no session explains the line, wend says so, and still shows blame's author and date:
 
 ```text

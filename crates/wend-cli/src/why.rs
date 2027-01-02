@@ -11,7 +11,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use wend_core::search::SearchFilters;
-use wend_core::why::{line_hash, order, path_hash, root_hash, WhyHit, WhyQuery};
+use wend_core::store::{why_subagents, Store};
+use wend_core::why::{line_hash, order, path_hash, root_hash, subagent_parent, WhyHit, WhyQuery};
 
 use crate::cloud::{self, Client};
 use crate::render::{safe, shell_quote};
@@ -631,6 +632,9 @@ pub(crate) struct Found {
     member: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     team: Option<String>,
+    /// Set when a subagent of the session wrote it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subagent: Option<Subagent>,
     /// The team's id, for the printed `wend show --team` (names can be
     /// anything; ids are plain).
     #[serde(skip)]
@@ -638,6 +642,15 @@ pub(crate) struct Found {
     /// Wrote the target line, in this repository, at or before the commit:
     /// the only hit that may be called the writer.
     confirmed: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Subagent {
+    id: String,
+    /// Its transcript, on this machine.
+    file: String,
+    /// The prompt it was given, cut short.
+    task: Option<String>,
 }
 
 /// [`Found::confirmed`]; `before_commit` is true when there is no commit
@@ -679,37 +692,93 @@ struct Answers {
     warnings: Vec<String>,
 }
 
-/// Ask every source in scope: the local index; logged in and not `--local`,
-/// the own cloud and each team (only `team` when given).
-fn ask(req: &Request, team: Option<&str>, local: bool) -> Result<Answers> {
+/// What this machine knows: the index, and the subagent transcripts, read now
+/// for `line`, the blamed line's text, and `name`, its file's base name. A
+/// subagent's hit is reported as its parent session's.
+fn ask_local(req: &Request, store: &Store, name: &str, line: &str) -> Result<Vec<Found>> {
+    let folder_in_repo = |dir: &str| sync::fingerprint(dir).is_some_and(|f| req.same_repo(&f));
+    let in_repo = |transcript: &str| {
+        let project = store.project_path_of(transcript).ok().flatten();
+        project.is_some_and(|p| folder_in_repo(&p))
+    };
+    let mut hits = Vec::new();
+    for hit in store.why(&req.query(), &SearchFilters::default(), &in_repo)? {
+        // With `wend index --include-subagents` a subagent is in the index too.
+        let transcript = Path::new(&hit.file_path);
+        let sub = match subagent_parent(transcript) {
+            Some(parent) => {
+                let task = hit.ask.clone().map(|a| one_line(&a, 300));
+                let start = store.started_at(&hit.file_path)?;
+                let sub = Subagent {
+                    id: hit.session_id.clone(),
+                    file: hit.file_path.clone(),
+                    task,
+                };
+                Some((parent.to_string(), start, sub))
+            }
+            None => None,
+        };
+        hits.push((hit, sub));
+    }
+    let projects = wend_core::config::projects_dir()?;
+    for s in why_subagents(&projects, name, line, &req.query(), &folder_in_repo)? {
+        let Some(parent) = subagent_parent(&s.transcript) else {
+            continue;
+        };
+        let sub = Subagent {
+            id: s.hit.session_id.clone(),
+            file: s.transcript.to_string_lossy().into_owned(),
+            task: s.task,
+        };
+        hits.push((s.hit, Some((parent.to_string(), s.start, sub))));
+    }
+    let mut found = Vec::new();
+    for (mut hit, sub) in hits {
+        // The session's folder vouches for its edits, but an agent can also
+        // edit a repository beside its own.
+        hit.qualified &= Path::new(&hit.file)
+            .parent()
+            .and_then(|d| sync::fingerprint(&d.to_string_lossy()))
+            .is_none_or(|f| req.same_repo(&f));
+        let sub = match sub {
+            Some((parent, start, sub)) => {
+                store.to_parent(&mut hit, &parent, start)?;
+                Some(sub)
+            }
+            None => None,
+        };
+        found.push(Found {
+            hit,
+            from: "local",
+            member: None,
+            team: None,
+            team_id: None,
+            subagent: sub,
+            confirmed: false,
+        });
+    }
+    Ok(found)
+}
+
+/// An uploaded subagent is known to a server by its own id: dropped when its
+/// transcript was found here, under its parent.
+fn drop_uploaded(found: &mut Vec<Found>) {
+    let here: HashSet<String> = found
+        .iter()
+        .filter_map(|f| f.subagent.as_ref().map(|s| s.id.clone()))
+        .collect();
+    found.retain(|f| f.from == "local" || !here.contains(&f.hit.session_id));
+}
+
+/// Ask every source in scope: this machine; logged in and not `--local`, the
+/// own cloud and each team (only `team` when given). `name` and `line` are for
+/// this machine alone: only `req` is sent.
+fn ask(req: &Request, name: &str, line: &str, team: Option<&str>, local: bool) -> Result<Answers> {
     let mut all = Vec::new();
     let cloud = !local && cloud::logged_in();
     if team.is_none() {
         match crate::fresh::open() {
-            Ok(store) => {
-                let in_repo = |transcript: &str| {
-                    let project = store.project_path_of(transcript).ok().flatten();
-                    project
-                        .and_then(|p| sync::fingerprint(&p))
-                        .is_some_and(|f| req.same_repo(&f))
-                };
-                for mut hit in store.why(&req.query(), &SearchFilters::default(), &in_repo)? {
-                    // The session's folder vouches for its edits, but an agent
-                    // can also edit a repository beside its own.
-                    hit.qualified &= Path::new(&hit.file)
-                        .parent()
-                        .and_then(|d| sync::fingerprint(&d.to_string_lossy()))
-                        .is_none_or(|f| req.same_repo(&f));
-                    all.push(Found {
-                        hit,
-                        from: "local",
-                        member: None,
-                        team: None,
-                        team_id: None,
-                        confirmed: false,
-                    });
-                }
-            }
+            Ok(store) => all = ask_local(req, &store, name, line)?,
             Err(e) if !cloud => return Err(e),
             Err(_) => {}
         }
@@ -727,6 +796,7 @@ fn ask(req: &Request, team: Option<&str>, local: bool) -> Result<Answers> {
                 .push(format!("wend cloud not searched: {e:#}"));
         }
     }
+    drop_uploaded(&mut answers.found);
     Ok(answers)
 }
 
@@ -747,6 +817,7 @@ fn ask_cloud(req: &Request, team: Option<&str>, a: &mut Answers) -> Result<()> {
                 member: None,
                 team: None,
                 team_id: None,
+                subagent: None,
                 confirmed: false,
             })),
             Err(e) => a.warnings.push(format!("your cloud not searched: {e:#}")),
@@ -767,6 +838,7 @@ fn ask_cloud(req: &Request, team: Option<&str>, a: &mut Answers) -> Result<()> {
                     h.team
                 }),
                 team_id: Some(id.clone()),
+                subagent: None,
                 confirmed: false,
             })),
             Err(e) => a.warnings.push(format!("team {name} not searched: {e:#}")),
@@ -790,7 +862,8 @@ pub fn run(target: &str, team: Option<String>, local: bool, json: bool) -> Resul
     let t = trace(&here, &file, line)?;
     let (hits, me, warnings, untraced) = match request(&t) {
         Ok(req) => {
-            let a = ask(&req, team.as_deref(), local)?;
+            let name = t.blame.orig_path.rsplit('/').next().unwrap_or_default();
+            let a = ask(&req, name, &t.blame.line, team.as_deref(), local)?;
             (merge(a.found, req.need), a.me, a.warnings, None)
         }
         Err(u) => (Vec::new(), None, Vec::new(), Some(u)),
@@ -805,9 +878,6 @@ pub fn run(target: &str, team: Option<String>, local: bool, json: bool) -> Resul
     } else {
         for l in report_text(target, &t.blame, untraced.as_ref(), &hits, me.as_deref()) {
             println!("{}", safe(&l));
-        }
-        if hits.is_empty() && untraced.is_none() && team.is_none() {
-            println!("  if a subagent wrote it, index those too: wend index --include-subagents");
         }
     }
     Ok(())
@@ -842,6 +912,11 @@ fn who<'a>(f: &'a Found, me: Option<&str>) -> &'a str {
 
 /// How to read the session: `wend show <id>` plus the team flags.
 fn show_cmd(f: &Found) -> String {
+    // A parent that is not in the index cannot be shown; its subagent's
+    // transcript is what there is.
+    if let Some(s) = f.subagent.as_ref().filter(|_| f.hit.file_path.is_empty()) {
+        return s.file.clone();
+    }
     match (&f.team, &f.member) {
         (Some(t), Some(m)) => format!(
             "wend show {} --team {} --member {}",
@@ -905,7 +980,12 @@ fn report_text(
         let h = &best.hit;
         out.push(
             format!(
-                "written in session {} ({}, {})  [{}|{}] {}",
+                "written {} session {} ({}, {})  [{}|{}] {}",
+                if best.subagent.is_some() {
+                    "by a subagent of"
+                } else {
+                    "in"
+                },
                 h.session_id,
                 who(best, me),
                 day(h.ts.or(h.last_ts)),
@@ -923,8 +1003,12 @@ fn report_text(
             out.push(format!("  asked: {}", one_line(a, 300)));
         }
         if !h.before.trim().is_empty() {
+            let writer = match best.subagent {
+                Some(_) => "subagent",
+                None => "agent",
+            };
             out.push(format!(
-                "  agent, before the edit: {}",
+                "  {writer}, before the edit: {}",
                 one_line(&h.before, 600)
             ));
         }
@@ -943,7 +1027,12 @@ fn report_text(
     }
     for f in rest {
         out.push(format!(
-            "  {} ({}, {})  [{}|{}] {}  {}  ({})",
+            "  {}{} ({}, {})  [{}|{}] {}  {}  ({})",
+            if f.subagent.is_some() {
+                "a subagent of "
+            } else {
+                ""
+            },
             f.hit.session_id,
             who(f, me),
             day(f.hit.ts.or(f.hit.last_ts)),
@@ -1272,6 +1361,7 @@ mod tests {
             member: member.map(str::to_string),
             team: member.map(|_| "core".to_string()),
             team_id: None,
+            subagent: None,
             confirmed: false,
         }
     }

@@ -8,6 +8,7 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -82,6 +83,20 @@ pub fn path_qualifies(file: &str, path_hash: i64) -> bool {
             None => return false,
         }
     }
+}
+
+/// The parent session of a subagent transcript:
+/// `<session>/subagents/**/agent-*.jsonl`. `None` for any other file.
+pub fn subagent_parent(transcript: &Path) -> Option<&str> {
+    transcript
+        .file_name()?
+        .to_str()?
+        .starts_with("agent-")
+        .then_some(())?;
+    let folder = transcript
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|n| n == "subagents"))?;
+    folder.parent()?.file_name()?.to_str()
 }
 
 /// `file` relative to `project` when inside it, else its base name: what a
