@@ -309,6 +309,8 @@ pub(crate) struct Prepared {
     /// Offload's re-upload: no fingerprint headers, and the server keeps the
     /// previous row's fingerprint (`x-wend-keep-fingerprint: 1`).
     keep_fingerprint: bool,
+    /// What a `.jsonl.gz` unpacked to, before scrubbing.
+    unpacked: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -320,6 +322,7 @@ pub(crate) struct Fingerprint {
 /// Scrub a whole transcript line by line (from its first line, so the
 /// scrubber sees every tool call before its result), hash and compress it.
 fn prepare(mut c: Candidate, inh: &Inherited) -> Result<Prepared> {
+    let mut unpacked = None;
     let raw = match (c.bytes.take(), &c.path) {
         (Some(b), _) => b,
         (None, Some(path)) => {
@@ -330,6 +333,7 @@ fn prepare(mut c: Candidate, inh: &Inherited) -> Result<Prepared> {
                 if b.len() as i64 > MAX_TRANSCRIPT {
                     return Err(UnpacksTooLarge(c).into());
                 }
+                unpacked = Some(b.len() as i64);
             } else {
                 { reader }.read_to_end(&mut b)?;
             }
@@ -357,7 +361,8 @@ fn prepare(mut c: Candidate, inh: &Inherited) -> Result<Prepared> {
                 .collect()
         }
     };
-    prepare_text(c, &raw, true, inh)
+    let p = prepare_text(c, &raw, true, inh)?;
+    Ok(Prepared { unpacked, ..p })
 }
 
 /// Every upload (sync, background sync, offload's re-upload) goes through
@@ -423,8 +428,37 @@ fn prepare_text(
         blanked,
         partial,
         keep_fingerprint: false,
+        unpacked: None,
     })
 }
+
+/// A `.jsonl.gz` that holds less than the cloud's copy is from before the last
+/// turns, whatever its mtime says (a copy or a restore makes it new). It must
+/// not replace them.
+fn refuse_shorter(p: Prepared, known: &Known) -> Result<Prepared> {
+    let shorter = known
+        .get(p.candidate.key.as_str())
+        .is_some_and(|m| m.received_hash != p.hash && p.unpacked.is_some_and(|len| len < m.size));
+    if shorter {
+        return Err(Shorter(p.candidate.key).into());
+    }
+    Ok(p)
+}
+
+#[derive(Debug)]
+struct Shorter(String);
+
+impl std::fmt::Display for Shorter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}.gz holds less than the cloud's copy; the cloud's copy stays",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for Shorter {}
 
 /// A `.jsonl.gz` that holds more than the cloud takes: only unpacking it
 /// tells, so it is counted like any other file too large.
@@ -1376,7 +1410,11 @@ fn run(client: &Client, mode: Mode, include_compressed: bool) -> Result<Summary>
         }
         let prepared: Vec<(String, Result<Prepared>)> = chunk
             .into_par_iter()
-            .map(|c| (c.key.clone(), prepare(c, &inh)))
+            .map(|c| {
+                let key = c.key.clone();
+                let p = prepare(c, &inh).and_then(|p| refuse_shorter(p, &known));
+                (key, p)
+            })
             .collect();
         for (key, p) in prepared {
             let p = match p {
@@ -1385,6 +1423,9 @@ fn run(client: &Client, mode: Mode, include_compressed: bool) -> Result<Summary>
                     if let Some(big) = e.downcast_ref::<UnpacksTooLarge>() {
                         too_large(&mut s, &mut too_big, &big.0);
                     } else if e.is::<ForeignFork>() {
+                        s.warnings.push(e.to_string());
+                    } else if e.is::<Shorter>() {
+                        s.unchanged += 1;
                         s.warnings.push(e.to_string());
                     } else {
                         s.failed += 1;
