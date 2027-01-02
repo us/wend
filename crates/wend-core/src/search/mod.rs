@@ -79,7 +79,7 @@ pub fn search(
     // one result per session. (A fixed additive bm25 boost is fragile because
     // body/title bm25 scales diverge as the corpus grows.)
     let mut seen = std::collections::HashSet::new();
-    let mut grouped = Vec::with_capacity(limit);
+    let mut grouped = Vec::new();
 
     if filters.role.is_none() {
         for mut hit in store.search_titles_raw(&all_terms, limit, filters)? {
@@ -98,8 +98,16 @@ pub fn search(
     // sessions after dedup, but cap the raw pull. Must stay >= `limit` and never
     // let min>max (a `clamp(limit, CAP)` panics when limit>CAP).
     const RAW_CAP: usize = 50_000;
-    let raw_limit = limit.saturating_mul(20).max(limit).min(RAW_CAP);
-    let mut body = store.search_raw(&any_term, raw_limit, filters)?;
+    let mut raw_limit = limit.saturating_mul(20).min(RAW_CAP);
+    let mut body = loop {
+        let body = store.search_raw(&any_term, raw_limit, filters)?;
+        let sessions: std::collections::HashSet<_> = body.iter().map(|h| &h.session_id).collect();
+        // One talkative session can fill the whole pull: then pull more.
+        if sessions.len() >= limit || body.len() < raw_limit || raw_limit >= RAW_CAP {
+            break body;
+        }
+        raw_limit = raw_limit.saturating_mul(10).min(RAW_CAP);
+    };
     for h in &mut body {
         h.tier = "body".into();
         h.score = h.rank * recency_factor(h.last_ts, now_ms) * source_weight(h);

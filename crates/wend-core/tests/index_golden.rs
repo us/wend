@@ -1418,3 +1418,110 @@ fn an_edited_first_prompt_leaves_the_title_of_a_cut_session() {
     );
     assert!(!finds(&store, "hunter2secret"));
 }
+
+/// Time, flag and text of a made-up message.
+type Typed = (String, &'static str, String);
+
+/// An index over made-up Claude sessions.
+fn index_of(sessions: &[(&str, Vec<Typed>)]) -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("-w-p");
+    std::fs::create_dir_all(&project).unwrap();
+    for (id, messages) in sessions {
+        let mut text = String::new();
+        for (i, (ts, flag, body)) in messages.iter().enumerate() {
+            let mut v = serde_json::json!({"type":"user","uuid":format!("{id}{i}"),"cwd":"/w/p",
+                "timestamp":ts,"message":{"role":"user","content":body}});
+            if !flag.is_empty() {
+                v[*flag] = true.into();
+            }
+            text += &format!("{v}\n");
+        }
+        std::fs::write(project.join(format!("{id}.jsonl")), text).unwrap();
+    }
+    let mut store = Store::open_in_memory().unwrap();
+    index_all(&mut store, dir.path(), false).unwrap();
+    (dir, store)
+}
+
+fn at(hour: usize, second: usize) -> String {
+    format!(
+        "2026-12-01T{hour:02}:{:02}:{:02}Z",
+        second / 60,
+        second % 60
+    )
+}
+
+#[test]
+fn one_talkative_session_does_not_hide_the_others() {
+    let loud = (0..500)
+        .map(|i| (at(9, i), "", "webhook webhook webhook".to_string()))
+        .collect();
+    let long = || {
+        vec![(
+            at(8, 0),
+            "",
+            format!("webhook {}", "other words here ".repeat(60)),
+        )]
+    };
+    let (_dir, store) = index_of(&[("loud", loud), ("a", long()), ("b", long()), ("c", long())]);
+    let hits = search(&store, "webhook", 20, &SearchFilters::default(), now_ms()).unwrap();
+    assert_eq!(hits.len(), 4);
+    // No room is set aside for a limit nobody can reach.
+    let all = search(
+        &store,
+        "webhook",
+        usize::MAX,
+        &SearchFilters::default(),
+        now_ms(),
+    )
+    .unwrap();
+    assert_eq!(all.len(), 4);
+}
+
+#[test]
+fn the_opening_is_what_was_typed_first() {
+    let (_dir, store) = index_of(&[(
+        "s",
+        vec![
+            (
+                at(9, 0),
+                "isMeta",
+                "Please analyze this codebase and write it down".into(),
+            ),
+            (at(9, 1), "", "fix the login bug".into()),
+            (
+                at(9, 2),
+                "",
+                "no, revert everything you just changed".into(),
+            ),
+        ],
+    )]);
+    let pk = store.find_sessions("s", 1).unwrap()[0].pk;
+    assert_eq!(
+        store.first_spoken_message(pk).unwrap().as_deref(),
+        Some("fix the login bug")
+    );
+}
+
+#[test]
+fn the_tail_is_by_the_time_of_the_message() {
+    let (_dir, store) = index_of(&[
+        (
+            "x",
+            vec![
+                (at(9, 0), "", "opened early".into()),
+                (at(23, 0), "", "typed just now".into()),
+            ],
+        ),
+        ("y", vec![(at(10, 0), "", "opened later".into())]),
+    ]);
+    let tail = |n| -> Vec<String> {
+        let rows = store
+            .list_prose_messages("user", Some(n), None, true)
+            .unwrap();
+        rows.into_iter().map(|m| m.text).collect()
+    };
+    assert_eq!(tail(1), ["typed just now"]);
+    assert_eq!(tail(2), ["opened later", "typed just now"]);
+}

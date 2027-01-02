@@ -559,8 +559,8 @@ impl Store {
     /// other agents). First block is text, no tool results /
     /// system reminders (`<…>`) / slash commands (`/…`). `limit` caps the total;
     /// `None` dumps everything. `source` restricts to one agent product.
-    /// `tail` returns the *last* `limit` messages (newest) instead of the
-    /// first, still displayed oldest-first; requires `limit` to mean anything.
+    /// `tail` returns the `limit` newest messages by their own time, whatever
+    /// session they are in, oldest of them first; requires `limit` to mean anything.
     pub fn list_prose_messages(
         &self,
         role: &str,
@@ -569,7 +569,8 @@ impl Store {
         tail: bool,
     ) -> Result<Vec<ProseMessage>> {
         let order = if tail {
-            "ORDER BY s.first_ts DESC NULLS LAST, s.id DESC, m.line_no DESC"
+            // By the message: a session opened early may hold the newest one.
+            "ORDER BY COALESCE(m.ts, s.first_ts) DESC NULLS LAST, s.id DESC, m.line_no DESC"
         } else {
             "ORDER BY s.first_ts, s.id, m.line_no"
         };
@@ -609,7 +610,7 @@ impl Store {
             .take(limit.unwrap_or(usize::MAX))
             .collect::<rusqlite::Result<Vec<_>>>()?;
         if tail {
-            // The query ran newest-first for the limit; restore flow order.
+            // The query ran newest-first for the limit.
             out.reverse();
         }
         Ok(out)
@@ -1303,16 +1304,19 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT text_for_fts FROM messages
              WHERE session_fk=?1 AND type='user' AND is_sidechain=0
-               AND COALESCE(is_compact_summary,0)=0
-               AND content_json LIKE '[{\"kind\":\"text\"%'
+               AND COALESCE(is_compact_summary,0)=0 AND COALESCE(is_meta,0)=0
+               AND content_json LIKE '[{\"kind\":\"text\"%' AND text_for_fts<>''
                AND text_for_fts NOT LIKE '<%' AND text_for_fts NOT LIKE '/%'
-               AND length(text_for_fts) > 20
-             ORDER BY line_no LIMIT 1",
+               AND text_for_fts NOT LIKE '[%'
+             ORDER BY line_no",
         )?;
         let mut rows = stmt.query_map(params![session_pk], |r| r.get::<_, String>(0))?;
-        Ok(match rows.next() {
-            Some(r) => Some(r?),
-            None => None,
+        // By text too, as in `list_prose_messages`.
+        rows.find(|t| {
+            !t.as_ref()
+                .is_ok_and(|t| is_meta_text(t) || is_injected_text(t))
         })
+        .transpose()
+        .map_err(Into::into)
     }
 }

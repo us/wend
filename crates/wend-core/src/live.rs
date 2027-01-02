@@ -100,7 +100,7 @@ fn hit_for(
     Some(LiveHit {
         source: source.to_string(),
         role: m.role.clone().unwrap_or_default(),
-        snippet: one_line(&m.fts_text, 200),
+        snippet: snippet(&m.fts_text, terms, 200),
         ts: m.ts,
         session_id: session.session_id,
         title: session.title,
@@ -186,13 +186,19 @@ pub fn search_live(
     Ok(hits)
 }
 
-fn one_line(s: &str, n: usize) -> String {
+/// `n` characters of `s` on one line, from a little before the first match.
+fn snippet(s: &str, terms: &[String], n: usize) -> String {
     let joined = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if joined.chars().count() <= n {
-        joined
-    } else {
-        joined.chars().take(n).collect()
-    }
+    let len = joined.chars().count();
+    let lower = joined.to_lowercase();
+    // Lower case may be longer than the text: at worst the window is a bit off.
+    let hit = terms
+        .iter()
+        .filter_map(|t| lower.find(t.as_str()))
+        .min()
+        .map_or(0, |at| lower[..at].chars().count());
+    let from = hit.saturating_sub(n / 4).min(len.saturating_sub(n));
+    joined.chars().skip(from).take(n).collect()
 }
 
 #[cfg(test)]
@@ -205,6 +211,28 @@ mod tests {
         assert!(match_terms("foo and bar here", &terms));
         assert!(!match_terms("only foo here", &terms));
         assert!(!match_terms("nothing", &terms));
+    }
+
+    #[test]
+    fn the_snippet_shows_the_match() {
+        let text = format!(
+            "{}the Okapi  term {}",
+            "long start ".repeat(40),
+            "and on ".repeat(60)
+        );
+        let s = snippet(&text, &live_terms("okapi"), 200);
+        assert!(s.contains("the Okapi term"), "{s}");
+        assert_eq!(s.chars().count(), 200);
+        assert_eq!(
+            snippet("short okapi", &live_terms("okapi"), 200),
+            "short okapi"
+        );
+        assert_eq!(
+            snippet(&"İ".repeat(300), &live_terms("i"), 10)
+                .chars()
+                .count(),
+            10
+        );
     }
 
     #[test]
