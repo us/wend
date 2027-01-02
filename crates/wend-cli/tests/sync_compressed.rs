@@ -64,7 +64,7 @@ fn unpacked(s: &Seen) -> String {
 /// A scratch home and its one project folder.
 fn home() -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
-    let project = tmp.path().join("projects/-p");
+    let project = tmp.path().join("projects").join("-p");
     std::fs::create_dir_all(&project).unwrap();
     (tmp, project)
 }
@@ -78,7 +78,7 @@ fn compressed_transcripts_upload_only_when_asked_and_scrubbed() {
     let (tmp, p) = home();
     let home = tmp.path();
     std::fs::write(p.join("aaaa.jsonl.gz"), gzip(line(SECRET).as_bytes())).unwrap();
-    let subagents = p.join("aaaa/subagents");
+    let subagents = p.join("aaaa").join("subagents");
     std::fs::create_dir_all(&subagents).unwrap();
     std::fs::write(
         subagents.join("agent-a1.jsonl.gz"),
@@ -133,10 +133,14 @@ fn compressed_transcripts_upload_only_when_asked_and_scrubbed() {
     let sent = puts(&seen);
     let mut paths: Vec<String> = sent.iter().map(sent_path).collect();
     paths.sort();
-    let mut want: Vec<String> = ["aaaa.jsonl", "aaaa/subagents/agent-a1.jsonl", "bbbb.jsonl"]
-        .iter()
-        .map(|n| p.join(n).to_string_lossy().to_lowercase())
-        .collect();
+    let mut want: Vec<String> = [
+        p.join("aaaa.jsonl"),
+        subagents.join("agent-a1.jsonl"),
+        p.join("bbbb.jsonl"),
+    ]
+    .iter()
+    .map(|f| f.to_string_lossy().to_lowercase())
+    .collect();
     want.sort();
     assert_eq!(paths, want);
     for s in &sent {
