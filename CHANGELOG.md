@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.10.0](https://github.com/us/wend/compare/v0.9.0...v0.10.0) (2027-01-02)
+
+
+### Features
+
+* **sync:** upload compressed transcripts with --include-compressed ([03f1d5a](https://github.com/us/wend/commit/03f1d5af6b67c605226f9fad25406445b8634db8))
+
+
+### Bug Fixes
+
+* **resume:** ask the cloud for a session offloaded a second time ([69ac626](https://github.com/us/wend/commit/69ac6268389f8a935a8315d5be44b0c4b44ebbca))
+* **scrub:** keep more names that only look like secrets ([7738821](https://github.com/us/wend/commit/773882117e432f33c7148476a961c81a0c669686))
+* **scrub:** redact a signature that follows a time in base64 ([0cadd2d](https://github.com/us/wend/commit/0cadd2def61f6ac257262d72d991e63078943696))
+* **sync:** keep the cloud's copy when an archive holds less ([fe5dee3](https://github.com/us/wend/commit/fe5dee385a999992e02c415033cf2497a5335de8))
+
 ## [0.9.0](https://github.com/us/wend/compare/v0.8.1...v0.9.0) (2027-01-02)
 
 
