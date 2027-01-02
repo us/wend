@@ -408,29 +408,36 @@ impl Store {
 
     /// Drop the second row of a transcript that was indexed under two paths,
     /// `others` being (other, read) folder pairs. Only a row whose file is
-    /// there, is the same file as the one indexed under the read path, and
-    /// holds nothing that row lacks: the index may be the only copy.
+    /// there, is the same file as the one indexed under the read path, and has
+    /// no message and no name that row lacks: the index may be the only copy.
     // No FTS optimize, unlike a real deletion: the same text stays indexed.
     pub fn drop_linked_doubles(&mut self, others: &[(PathBuf, PathBuf)]) -> Result<()> {
         if others.is_empty() {
             return Ok(());
         }
-        let tx = self.conn.transaction()?;
-        let rows: Vec<(i64, String)> = tx
+        let rows: Vec<(i64, String)> = self
+            .conn
             .prepare("SELECT id, file_path FROM sessions")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        for (pk, path) in rows {
-            let Some(read) = others.iter().find_map(|(other, read)| {
-                let rest = Path::new(&path).strip_prefix(other).ok()?;
-                Some(read.join(rest))
-            }) else {
-                continue;
-            };
-            let real = |p: &Path| std::fs::canonicalize(p).ok();
-            if real(Path::new(&path)).is_none() || real(Path::new(&path)) != real(&read) {
-                continue;
-            }
+        let real = |p: &Path| std::fs::canonicalize(p).ok();
+        let doubles: Vec<(i64, String, PathBuf)> = rows
+            .into_iter()
+            .filter_map(|(pk, path)| {
+                let read = others.iter().find_map(|(other, read)| {
+                    let rest = Path::new(&path).strip_prefix(other).ok()?;
+                    Some(read.join(rest))
+                })?;
+                let file = real(Path::new(&path))?;
+                (real(&read)? == file).then_some((pk, path, read))
+            })
+            .collect();
+        // The usual case, and it must not wait for another writer.
+        if doubles.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        for (pk, path, read) in doubles {
             let Some(kept) = tx
                 .query_row(
                     "SELECT id FROM sessions WHERE file_path=?1",
@@ -449,7 +456,10 @@ impl Store {
                      EXCEPT
                      SELECT ts, uuid, CASE WHEN uuid IS NULL THEN type END,
                             CASE WHEN uuid IS NULL THEN content_json END
-                     FROM messages WHERE session_fk=?2)",
+                     FROM messages WHERE session_fk=?2)
+                 OR EXISTS(
+                     SELECT 1 FROM sessions d JOIN sessions k ON k.id=?2
+                     WHERE d.id=?1 AND d.custom_title <> k.custom_title)",
                 params![pk, kept],
                 |r| r.get(0),
             )?;
