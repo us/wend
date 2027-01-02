@@ -363,7 +363,7 @@ impl Store {
                 "SELECT id, COALESCE(title,''), COALESCE(project_name,''), project_path,
                         COALESCE(file_path,''), last_ts
                  FROM sessions WHERE session_id=?1 AND COALESCE(source_kind,'claude')='claude'
-                 LIMIT 1",
+                 ORDER BY last_ts DESC LIMIT 1",
                 params![parent],
                 |r| {
                     let pk: i64 = r.get(0)?;

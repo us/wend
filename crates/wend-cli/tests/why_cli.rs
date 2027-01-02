@@ -750,3 +750,37 @@ fn the_lines_text_is_not_sent_and_an_uploaded_subagent_shows_once() {
         "{sent}"
     );
 }
+
+#[test]
+fn an_uploaded_subagent_is_confirmed_after_its_worktree_is_gone() {
+    let (tmp, home, repo) = bare(CONTENT);
+    let gone = tmp.path().join("removed-worktree");
+    subagent(
+        &home,
+        "agent-a1",
+        &gone,
+        &gone.join("retry.rs"),
+        CONTENT,
+        "09:01:00",
+    );
+    // Nothing here says which repository the folder belonged to.
+    let v = why(&home, &repo, "retry.rs:1");
+    assert!(!credited(&v), "{v}");
+    // The server recorded it at upload.
+    let (server, _) = recording_server_with("agent-a1");
+    let ask = || {
+        let args = ["why", "retry.rs:1", "--json"];
+        let out = wend_at(&home, &repo, &args, Some(&server));
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let v = ask();
+    assert_eq!(only_hit(&v)["session_id"], PARENT, "{v}");
+    assert_eq!(only_hit(&v)["confirmed"], true, "{v}");
+    // Unless the file's folder is another repository.
+    std::fs::create_dir_all(&gone).unwrap();
+    git(&gone, &["init", "-q"]);
+    std::fs::write(gone.join("other.txt"), "x\n").unwrap();
+    commit(&gone, "other.txt", "another project\n");
+    let v = ask();
+    assert!(!credited(&v), "{v}");
+}
