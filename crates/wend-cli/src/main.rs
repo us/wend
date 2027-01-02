@@ -15,6 +15,9 @@ mod why;
 use anyhow::{Context, Result};
 use clap::FromArgMatches;
 use cli::{Cli, Command};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 use wend_core::model::Block;
 use wend_core::store::{SearchHit, SessionRef, Store};
 use wend_core::{config, index, search};
@@ -370,6 +373,11 @@ fn run(args: Cli) -> Result<()> {
                 println!("sessions:     {total} ({counts})");
                 println!("messages:     {}", store.message_count()?);
             }
+            let only = transcripts_gone(&store)?;
+            if only > 0 {
+                let (s, them) = if only == 1 { ("", "it") } else { ("s", "them") };
+                println!("index only:   {only} session{s} with no transcript on disk; the index is the only local copy of {them}");
+            }
             println!("semantic:     {}", semantic_status(&store));
             let login = match cloud::credentials() {
                 Ok(c) => format!("logged in to {}", render::safe(&c.server)),
@@ -572,11 +580,14 @@ fn run(args: Cli) -> Result<()> {
             // The agent only finds the plain file.
             let mut path = store.session_file_path(sess.pk)?;
             // Claude Code deletes old transcripts; the index keeps their text.
-            if let Some(p) = path.clone().filter(|p| sess.source == "claude" && gone(p)) {
+            if let Some(p) = path
+                .clone()
+                .filter(|p| sess.source == "claude" && missing(p))
+            {
                 // A moved transcript leaves its old row behind: take the one still there.
                 let mut moved = None;
                 for other in store.find_sessions(&sess.session_id, 25)? {
-                    let there = store.session_file_path(other.pk)?.filter(|p| !gone(p));
+                    let there = store.session_file_path(other.pk)?.filter(|p| !missing(p));
                     if other.session_id == sess.session_id && there.is_some() {
                         moved = Some((other, there));
                         break;
@@ -585,7 +596,7 @@ fn run(args: Cli) -> Result<()> {
                 let gz = format!("{p}.gz");
                 if let Some(found) = moved {
                     (sess, path) = found;
-                } else if !gone(&gz) {
+                } else if !missing(&gz) {
                     path = Some(gz);
                 } else {
                     let id = render::safe(short(&sess.session_id));
@@ -998,9 +1009,54 @@ fn run_semantic(
     )?)
 }
 
-/// Is this transcript no longer on disk? A relative path (a relative
+/// Is the transcript behind an indexed path no longer on this machine? A packed
+/// copy beside the path counts as there. A relative path (a relative
 /// `WEND_PROJECTS`) cannot be judged from another folder and counts as there.
 fn gone(path: &str) -> bool {
+    if let Some(id) = path.strip_prefix("opencode:") {
+        return opencode_ids().is_some_and(|ids| !ids.contains(id));
+    }
+    let plain = path
+        .strip_suffix(".gz")
+        .or_else(|| path.strip_suffix(".zst"))
+        .unwrap_or(path);
+    ["", ".gz", ".zst"]
+        .iter()
+        .all(|ext| missing(&format!("{plain}{ext}")))
+}
+
+/// The session ids in opencode's database, read once. `None` when the database
+/// is there but cannot be read.
+fn opencode_ids() -> Option<&'static HashSet<String>> {
+    static IDS: OnceLock<Option<HashSet<String>>> = OnceLock::new();
+    IDS.get_or_init(|| {
+        let ids = RefCell::new(HashSet::new());
+        if let Some(db) = config::opencode_db_path().ok()? {
+            // Keeps nothing, so no message is read.
+            let note = |id: &str, _, _| {
+                ids.borrow_mut().insert(id.to_string());
+                false
+            };
+            wend_core::index::opencode::export_sessions(&db, &note).ok()?;
+        }
+        Some(ids.into_inner())
+    })
+    .as_ref()
+}
+
+/// How many sessions have no transcript left anywhere they were indexed from
+/// (a moved one keeps its old row too).
+fn transcripts_gone(store: &Store) -> Result<usize> {
+    let mut there = HashMap::new();
+    for s in store.all_sessions()? {
+        let path = store.session_file_path(s.pk)?;
+        *there.entry((s.source, s.session_id)).or_insert(false) |= !path.is_some_and(|p| gone(&p));
+    }
+    Ok(there.values().filter(|there| !**there).count())
+}
+
+/// Is there no file at this path? A relative one counts as there.
+fn missing(path: &str) -> bool {
     let path = std::path::Path::new(path);
     path.is_absolute() && !path.exists()
 }
