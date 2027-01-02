@@ -93,7 +93,7 @@ Options:
           Print logs to stderr (-vv for more)
 
       --include-subagents
-          Also index subagent transcripts (larger; topology-only by default)
+          Also index subagent transcripts (larger). A search then finds their text and names the parent session
 
       --include-compressed
           Also index transcripts you compressed (.jsonl.gz). The index grows by about three times their compressed size

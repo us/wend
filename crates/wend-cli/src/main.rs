@@ -362,15 +362,20 @@ fn run(args: Cli) -> Result<()> {
                     .unwrap_or_else(|| "not installed".to_string())
             );
             println!("index db:     {}", db.display());
-            let counts = store
-                .session_counts_by_source()?
+            let sessions = store.all_sessions()?;
+            let counts = fresh::counts_by_source(&sessions)
                 .iter()
                 .map(|(s, n)| format!("{s} {n}"))
                 .collect::<Vec<_>>()
                 .join(", ");
             let total = store.session_count()?;
             if total > 0 {
-                println!("sessions:     {total} ({counts})");
+                let subagents = match total - sessions.len() as i64 {
+                    0 => String::new(),
+                    1 => ", and 1 subagent".to_string(),
+                    n => format!(", and {n} subagents"),
+                };
+                println!("sessions:     {} ({counts}){subagents}", sessions.len());
                 println!("messages:     {}", store.message_count()?);
             }
             let only = transcripts_gone(&store)?;
@@ -593,6 +598,16 @@ fn run(args: Cli) -> Result<()> {
             let mut sess = resolve_or_report(&store, &id)?;
             // The agent only finds the plain file.
             let mut path = store.session_file_path(sess.pk)?;
+            if let Some(parent) = path
+                .as_deref()
+                .and_then(|p| wend_core::why::subagent_parent(std::path::Path::new(p)))
+            {
+                anyhow::bail!(
+                    "{} is a subagent transcript; resume its parent session instead: wend resume {}",
+                    render::safe(&sess.session_id),
+                    render::safe(short(parent))
+                );
+            }
             // Claude Code deletes old transcripts; the index keeps their text.
             if let Some(p) = path.clone().filter(|p| missing(p) || gone(p)) {
                 // A moved transcript leaves its old row behind: take the one still there.
@@ -1124,7 +1139,11 @@ fn indexed(id: &str) -> bool {
 /// Print search hits (local and cloud share the format).
 fn print_hits(hits: &[SearchHit]) {
     for (i, h) in hits.iter().enumerate() {
-        let head = hit_head(i, &h.source, &h.project, &h.title, &h.session_id, h.last_ts);
+        let id = match wend_core::why::subagent_parent(std::path::Path::new(&h.file_path)) {
+            Some(parent) => format!("{}, a subagent of {}", h.session_id, short(parent)),
+            None => h.session_id.clone(),
+        };
+        let head = hit_head(i, &h.source, &h.project, &h.title, &id, h.last_ts);
         let line = format!("{head}\n{}", render::wrap("    ", 4, &h.snippet));
         println!("{}", render::safe(&line));
     }
