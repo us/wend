@@ -1396,8 +1396,10 @@ fn hit_from_row(r: &rusqlite::Row) -> rusqlite::Result<SearchHit> {
 
 /// Decode a little-endian f32 BLOB back into a vector.
 fn bytes_to_f32(b: &[u8]) -> Vec<f32> {
-    b.chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+    b.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
         .collect()
 }
 
@@ -1455,5 +1457,19 @@ impl Store {
         })
         .transpose()
         .map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// SQLite before 3.54 can return uninitialized memory for a crafted database
+    /// and WAL pair (RUSTSEC-2026-0459); wend also opens files other tools write.
+    #[test]
+    fn bundled_sqlite_has_the_wal_fix() {
+        assert!(
+            rusqlite::version_number() >= 3_054_000,
+            "{}",
+            rusqlite::version()
+        );
     }
 }
