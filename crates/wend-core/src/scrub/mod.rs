@@ -20,8 +20,10 @@ mod policy;
 
 pub use engine::Hit;
 
+use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 /// Redact secrets in plain text.
 pub fn text(s: &str) -> (String, Vec<Hit>) {
@@ -523,10 +525,10 @@ fn call_targets(m: &Map<String, Value>, t: &mut Targets) {
     }
 }
 
-/// The quoted strings of a script, with `\\n` and quotes unescaped. A `'` or `"`
-/// string ends at the line's end. One that is never closed means that a quote
-/// was none (a comment's apostrophe, `/"/g`) and the strings after it were read
-/// inside out: its line, or for a backtick the script, then counts as a whole.
+/// The quoted strings of a script. A `'` or `"` string ends at the line's end.
+/// One that is never closed means that a quote was none (a comment's
+/// apostrophe, `/"/g`) and the strings after it were read inside out: then each
+/// part between quotes of its line, or for a backtick of the script, counts.
 fn string_literals(script: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut line_start = 0;
@@ -538,37 +540,44 @@ fn string_literals(script: &str) -> Vec<String> {
         if !matches!(quote, '"' | '\'' | '`') {
             continue;
         }
-        let mut literal = String::new();
         let mut closed = false;
         let mut end = script.len();
         while let Some((i, c)) = chars.next() {
-            match c {
-                '\\' => match chars.next() {
-                    Some((_, 'n')) => literal.push('\n'),
-                    Some((_, c @ ('"' | '\'' | '`' | '/'))) => literal.push(c),
-                    Some((_, c)) => literal.extend(['\\', c]),
-                    None => {}
-                },
-                '\n' if quote != '`' => {
-                    end = i;
-                    break;
-                }
-                c if c == quote => {
-                    closed = true;
-                    break;
-                }
-                '\n' => {
-                    line_start = i + 1;
-                    literal.push(c);
-                }
-                c => literal.push(c),
+            if c == '\\' {
+                chars.next();
+            } else if c == quote || (c == '\n' && quote != '`') {
+                closed = c == quote;
+                end = i;
+                break;
+            } else if c == '\n' {
+                line_start = i + 1;
             }
         }
-        out.push(literal);
-        if !closed {
+        if closed {
+            out.push(unescape(&script[at + 1..end]));
+        } else {
             let from = if quote == '`' { 0 } else { line_start };
-            out.push(script[from..end].to_string());
+            let text = unescape(&script[from..end]);
+            out.extend(text.split(['"', '\'', '`']).map(str::to_string));
             line_start = end + 1;
+        }
+    }
+    out
+}
+
+/// `\n` and escaped quotes of a script's string. Other escapes stay.
+fn unescape(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some(c @ ('"' | '\'' | '`' | '/')) => out.push(c),
+                Some(c) => out.extend(['\\', c]),
+                None => {}
+            },
+            c => out.push(c),
         }
     }
     out
@@ -601,43 +610,66 @@ fn command_text(v: &Value) -> Option<String> {
 
 /// The command without its heredoc bodies. The rest of the line that opens one
 /// still counts (`cat <<EOF > .env`), and so does all that follows the body. A
-/// heredoc without its end is no heredoc (`1 << 2`).
+/// body that a shell runs (`bash <<EOF`) is no content and stays. What only
+/// looks like a heredoc has no end (`1 << 2`), or the same one opens again
+/// before it (`grep '<<EOF' x`).
 fn without_heredocs(command: &str) -> String {
     let lines: Vec<&str> = command.lines().collect();
     let mut last = HashMap::new();
     for (i, l) in lines.iter().enumerate() {
-        last.insert(l.trim(), i);
+        last.insert(heredoc_end(l).0, i);
     }
     let mut out = String::new();
     let mut i = 0;
     while i < lines.len() {
         out.push_str(lines[i]);
         out.push('\n');
-        let end = heredoc_tag(lines[i]).filter(|t| last.get(t).is_some_and(|end| *end > i));
+        let tag = heredoc_tag(lines[i]).filter(|t| last.get(t).is_some_and(|end| *end > i));
         i += 1;
-        if let Some(tag) = end {
-            while lines[i].trim() != tag {
-                i += 1;
-            }
-            i += 1;
+        let Some(tag) = tag else { continue };
+        let stop = (i..lines.len())
+            .find(|j| heredoc_end(lines[*j]).0 == tag || heredoc_tag(lines[*j]) == Some(tag));
+        if let Some(end) = stop.filter(|j| heredoc_end(lines[*j]).0 == tag) {
+            out.push_str(heredoc_end(lines[end]).1);
+            out.push('\n');
+            i = end + 1;
         }
     }
     out
 }
 
-/// The word that ends the heredoc `line` opens.
+/// The word that may end a heredoc on this line, and what follows it when the
+/// heredoc stands in a quoted script: `EOF' && ls`.
+fn heredoc_end(line: &str) -> (&str, &str) {
+    let line = line.trim();
+    let at = line.find(['\'', '"', ')']).unwrap_or(line.len());
+    (line[..at].trim_end(), &line[at..])
+}
+
+/// The word that ends the heredoc `line` opens, unless a shell runs its body.
 fn heredoc_tag(line: &str) -> Option<&str> {
+    static SHELL: OnceLock<Regex> = OnceLock::new();
     let at = line
         .match_indices("<<")
         .map(|(i, _)| i)
         .find(|i| !line[i + 2..].starts_with('<') && !line[..*i].ends_with('<'))?;
+    let shell = SHELL.get_or_init(|| {
+        Regex::new(r#"(?:^|[\s;&|(/'"])(?:bash|sh|zsh|dash|ksh|ssh)(?:\s[^'"|;&>]*)?['"]?\s*$"#)
+            .expect("shell pattern must compile")
+    });
+    if shell.is_match(&line[..at]) {
+        return None;
+    }
     let rest = &line[at + 2..];
     let rest = rest.strip_prefix('-').unwrap_or(rest).trim_start();
-    let rest = rest.trim_start_matches(['\'', '"', '\\']);
-    let end = rest
-        .find(|c: char| !c.is_alphanumeric() && c != '_')
-        .unwrap_or(rest.len());
-    Some(&rest[..end]).filter(|t| !t.is_empty())
+    let tag = match rest.chars().next()? {
+        q @ ('\'' | '"') => rest[1..].split(q).next()?,
+        _ => rest
+            .trim_start_matches('\\')
+            .split(|c: char| c.is_whitespace() || ";&|<>()'\"`".contains(c))
+            .next()?,
+    };
+    Some(tag).filter(|t| !t.is_empty())
 }
 
 fn patch_paths(patch: &str) -> Vec<String> {

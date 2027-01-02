@@ -332,6 +332,8 @@ fn a_codex_script_that_touches_a_secrets_file_is_dropped() {
         r#"await tools.exec_command({cmd: "bash -lc \"cat .env\""})"#,
         // A quote that is none turns the strings after it inside out.
         r#"const q = /"/g; const r = await tools.exec_command({cmd:"cat .env"}); text(r.output)"#,
+        r#"const q = /"/g; const r = await tools.exec_command({cmd:"printenv"}); text(r.output)"#,
+        r#"const q = /"/g; const r = await tools.exec_command({cmd:"cat .env\nls"}); text(r.output)"#,
         "const q = /`/g;\nconst r = await tools.exec_command({cmd:`cat .env`});\ntext(r.output)",
     ] {
         let (_, out) = run(script);
@@ -373,12 +375,24 @@ fn a_command_after_a_heredoc_is_judged() {
         "cat > a <<A\n1\nA\ncat > b <<B\n2\nB\ncat .env",
         "grep x <<< \"$y\"\ncat .env",
         "echo $((1 << 2))\ncat .env",
+        "ssh h 'cat > a <<EOF\nx\nEOF'\ncat .env\ncat > b <<EOF\ny\nEOF",
+        "ssh h 'cat > a <<EOF\nx\nEOF\n' && cat .env",
+        "ssh h 'cat > a <<EOF\nx\nEOF' && cat .env",
+        "grep -n '<<EOF' run.sh\ncat .env\ncat > b <<EOF\ny\nEOF",
+        "cat > a <<EOF && env\nx\nEOF\nls",
+        "env\nls",
+        "bash <<'EOF'\ncat .env\nEOF",
+        "ssh h \"bash -s\" <<EOF\ncat .env\nEOF",
     ] {
         assert!(dropped(command), "{command}");
     }
     for command in [
         "cat > notes.md <<EOF\ncopy .env first\nEOF\nls",
         "cat > a.ts <<-'EOF'\n\tswitch (e.key) {}\n\tEOF\nls",
+        "docker exec c sh -c 'cat > a.ts <<EOF\nswitch (e.key) {}\nEOF'",
+        "cat > a.ts <<'END-TS'\nswitch (e.key) {}\nEND-TS",
+        "cat > run.sh <<EOF\ncat .env\nEOF",
+        "git commit -m 'say more\nabout the env\nhere'",
     ] {
         assert!(!dropped(command), "{command}");
     }
