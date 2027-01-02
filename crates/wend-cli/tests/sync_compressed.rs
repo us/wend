@@ -192,4 +192,29 @@ fn packing_a_synced_transcript_adds_no_second_copy() {
         "{out}"
     );
     assert!(puts(&seen).is_empty());
+
+    // Newer by its mtime alone (a copy, a restore) but with fewer turns: the
+    // cloud's longer copy stays, and the person is told.
+    let whole = line("one session").repeat(3);
+    let longer = serde_json::json!([{"original_path": plain, "received_hash": "other",
+        "mtime": mtime - 3_600_000_000_000, "size": whole.len(), "parse_state": "done"}]);
+    std::fs::write(
+        p.join("aaaa.jsonl.gz"),
+        gzip(line("one session").as_bytes()),
+    )
+    .unwrap();
+    let (server, seen) = fake_server(vec![("GET /v1/manifest", manifest(longer.clone(), &[]))]);
+    let (ok, out, err) = sync(home, &server, &["--yes", "--include-compressed"]);
+    assert!(ok, "{err}");
+    assert!(err.contains("holds less than the cloud's copy"), "{err}");
+    assert!(out.contains("0 uploaded"), "{out}");
+    assert!(puts(&seen).is_empty());
+
+    // With more turns than the cloud it goes up.
+    let more = whole + &line("one more");
+    std::fs::write(p.join("aaaa.jsonl.gz"), gzip(more.as_bytes())).unwrap();
+    let (server, seen) = fake_server(vec![("GET /v1/manifest", manifest(longer, &[]))]);
+    let (ok, _, err) = sync(home, &server, &["--yes", "--include-compressed"]);
+    assert!(ok, "{err}");
+    assert_eq!(unpacked(&puts(&seen)[0]), more);
 }
