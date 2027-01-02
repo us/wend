@@ -1530,6 +1530,7 @@ fn the_opening_is_what_was_typed_first() {
             ),
             (at(9, 0), "", "[Request interrupted by user]".into()),
             (at(9, 0), "", "[image: a.png]".into()),
+            (at(9, 0), "", "Stop hook feedback: run the tests".into()),
             (at(9, 1), "", "[Image #1] fix the login bug".into()),
             (
                 at(9, 2),

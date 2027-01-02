@@ -147,7 +147,13 @@ mod tests {
         ] {
             assert!(runs_wend(c), "not known: {c}");
         }
-        assert!(!runs_wend(r"type docs\wend.md"));
+        for c in [
+            r"type docs\wend.md",
+            "grep -c wend notes.md",
+            "bash ./sync wend",
+        ] {
+            assert!(!runs_wend(c), "only names it: {c}");
+        }
     }
 
     #[test]

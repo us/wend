@@ -98,3 +98,39 @@ fn a_message_typed_mid_turn_shows_in_an_older_index_too() {
     assert!(at("Looking at the broker") < at("mind the zebrafinch topic"));
     assert!(at("mind the zebrafinch topic") < at("Order is kept per key"));
 }
+
+/// Why there is no recap differs: no compaction yet, or a summary in a form
+/// that is not known. Each says so.
+#[test]
+fn a_recap_without_sections_says_why() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = home.path().join("projects/-w-p");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(home.path().join("codex")).unwrap();
+    let typed = r#"{"type":"user","uuid":"u1","timestamp":"2026-12-01T10:00:00Z","message":{"role":"user","content":"make the queue keep order"}}"#;
+    let summary = |text: &str| {
+        serde_json::json!({"type":"user","uuid":"c1","timestamp":"2026-12-01T11:00:00Z",
+            "isCompactSummary":true,"message":{"role":"user","content":text}})
+        .to_string()
+    };
+    let known = "Summary:\n1. **Primary Request and Intent:**\n   Keep the order.\n";
+    for (id, lines) in [
+        ("plain", vec![typed.to_string()]),
+        (
+            "other",
+            vec![typed.to_string(), summary("we spoke of queues")],
+        ),
+        ("usual", vec![typed.to_string(), summary(known)]),
+    ] {
+        std::fs::write(proj.join(format!("{id}.jsonl")), lines.join("\n") + "\n").unwrap();
+    }
+    wend(home.path(), &["index"]);
+    let recap = |id: &str| wend(home.path(), &["recap", id]);
+    assert!(recap("plain").contains("was never compacted"));
+    assert!(recap("other").contains("this session was compacted, but"));
+    let usual = recap("usual");
+    assert!(
+        usual.contains("Keep the order.") && !usual.contains("compacted, but"),
+        "{usual}"
+    );
+}
