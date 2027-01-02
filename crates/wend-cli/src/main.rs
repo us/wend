@@ -113,8 +113,12 @@ fn run(args: Cli) -> Result<()> {
             }
             let total = store.session_count()?;
             if total > 0 {
+                let subagents = match total - store.all_sessions()?.len() as i64 {
+                    0 => String::new(),
+                    n => format!(", {n} of them subagents"),
+                };
                 println!(
-                    "indexed {} session(s), {} unchanged, {total} in all",
+                    "indexed {} session(s), {} unchanged, {total} in all{subagents}",
                     stats.indexed, stats.skipped_unchanged
                 );
             }
@@ -179,7 +183,7 @@ fn run(args: Cli) -> Result<()> {
                     println!("{}", no_matches(&query, None, &filters));
                 } else {
                     print_hits(&hits);
-                    print_next(&hits[0].session_id);
+                    print_next(&hits[0]);
                 }
                 return Ok(());
             }
@@ -230,11 +234,14 @@ fn run(args: Cli) -> Result<()> {
             } else if hits.is_empty() {
                 match store.session_count().unwrap_or(0) {
                     0 => println!("{}", render::safe(&fresh::nothing_found()?)),
-                    n => println!("{}", no_matches(&query, Some(n), &filters)),
+                    _ => {
+                        let n = store.all_sessions()?.len() as i64;
+                        println!("{}", no_matches(&query, Some(n), &filters));
+                    }
                 }
             } else {
                 print_hits(&hits);
-                print_next(&hits[0].session_id);
+                print_next(&hits[0]);
             }
             Ok(())
         }
@@ -1190,11 +1197,26 @@ fn no_matches(query: &str, sessions: Option<i64>, filters: &search::SearchFilter
 
 /// What to do with a hit, for a person at a terminal only: agents and
 /// scripts read the hits.
-fn print_next(id: &str) {
+fn print_next(hit: &SearchHit) {
     use std::io::IsTerminal;
     if std::io::stdout().is_terminal() && std::io::stderr().is_terminal() {
-        let id = render::safe(short(id));
-        eprintln!("\nread one: wend show {id}\nreopen it: wend resume {id}");
+        eprintln!("\n{}", render::safe(&next_steps(hit)));
+    }
+}
+
+/// The start of a subagent's id is shared by many, and only its parent session
+/// can be resumed.
+fn next_steps(hit: &SearchHit) -> String {
+    let id = &hit.session_id;
+    match wend_core::why::subagent_parent(std::path::Path::new(&hit.file_path)) {
+        Some(parent) => format!(
+            "read one: wend show {id}\nreopen its session: wend resume {}",
+            short(parent)
+        ),
+        None => format!(
+            "read one: wend show {0}\nreopen it: wend resume {0}",
+            short(id)
+        ),
     }
 }
 
