@@ -246,17 +246,37 @@ fn only_compressed(p: &Path) -> bool {
     p.to_string_lossy().ends_with(".jsonl.gz") && !p.with_extension("").exists()
 }
 
+/// The project folders to read, each real folder once, and the other paths
+/// that lead to one of them as (other, read). A link loses to the folder it
+/// points to, and of two links the first by name wins.
+fn project_dirs(projects_dir: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, PathBuf)>) {
+    let mut all: Vec<(bool, PathBuf)> = std::fs::read_dir(projects_dir)
+        .into_iter()
+        .flatten() // missing dir → nothing to index
+        .flatten()
+        .map(|e| (e.file_type().is_ok_and(|t| t.is_symlink()), e.path()))
+        // False for a link to nowhere or to itself.
+        .filter(|(_, p)| p.is_dir())
+        .collect();
+    all.sort();
+    let mut seen = std::collections::HashMap::new();
+    let (mut read, mut others) = (Vec::new(), Vec::new());
+    for (_, dir) in all {
+        let real = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        match seen.get(&real) {
+            Some(first) => others.push((dir, PathBuf::clone(first))),
+            None => {
+                seen.insert(real, dir.clone());
+                read.push(dir);
+            }
+        }
+    }
+    (read, others)
+}
+
 fn top_level(projects_dir: &Path, wanted: impl Fn(&Path) -> bool) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
-    let entries = match std::fs::read_dir(projects_dir) {
-        Ok(e) => e,
-        Err(_) => return Ok(out), // missing dir → nothing to index
-    };
-    for project in entries.flatten() {
-        let pdir = project.path();
-        if !pdir.is_dir() {
-            continue;
-        }
+    for pdir in project_dirs(projects_dir).0 {
         let Ok(files) = std::fs::read_dir(&pdir) else {
             continue;
         };
@@ -278,16 +298,8 @@ pub fn discover_subagents(projects_dir: &Path) -> Result<(Vec<PathBuf>, Vec<Path
     let mut out = Vec::new();
     let mut gz = Vec::new();
     let mut stack: Vec<PathBuf> = Vec::new();
-    for project in std::fs::read_dir(projects_dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        for session in std::fs::read_dir(project.path())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
+    for project in project_dirs(projects_dir).0 {
+        for session in std::fs::read_dir(project).into_iter().flatten().flatten() {
             let sub = session.path().join("subagents");
             if sub.is_dir() {
                 stack.push(sub);
@@ -461,6 +473,8 @@ pub fn index_all_sources(
 ) -> Result<IndexStats> {
     let claude = discover_top_level(sources.claude)?;
     let mut total = index_changed(store, claude, incremental, read_claude, progress)?;
+    // An older wend read a linked project folder twice.
+    store.drop_linked_doubles(&project_dirs(sources.claude).1)?;
     let codex = discover_codex(sources.codex)?;
     total += index_changed(store, codex, incremental, read_codex, progress)?;
     total += index_opencode(store, sources.opencode_db, incremental)?;
