@@ -103,3 +103,28 @@ fn a_linked_project_folder_is_read_once() {
     std::fs::remove_file(real.join(format!("{SESSION}.jsonl"))).unwrap();
     assert_eq!(hits(home), 2);
 }
+
+#[test]
+fn a_double_with_a_name_of_its_own_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let shop = home.join("shop");
+    std::fs::create_dir_all(&shop).unwrap();
+    let projects = home.join("projects");
+    let link = projects.join("-a-old-shop");
+    write(&projects.join("-w-shop"), &shop);
+    write(&link, &shop);
+    wend(home, home, &["index"]);
+    let mut store = wend_core::store::Store::open(&home.join("index.db")).unwrap();
+    for (n, s) in store.all_sessions().unwrap().iter().enumerate() {
+        store.set_custom_title(s.pk, &format!("Name {n}")).unwrap();
+    }
+    drop(store);
+    std::fs::remove_dir_all(&link).unwrap();
+    symlink("-w-shop", &link).unwrap();
+    let start = wend(home, home, &[]);
+    assert!(
+        start.contains("Name 0") && start.contains("Name 1"),
+        "{start}"
+    );
+}
