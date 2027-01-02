@@ -167,6 +167,12 @@ impl Targets {
                 || c.contains("<<")
                 || head.contains("tee ")
                 || (head.contains("sed ") && (head.contains(" -i") || head.contains(" --in-place")))
+                || {
+                    let ps = head.to_ascii_lowercase();
+                    ["set-content", "add-content", "out-file", "writealltext"]
+                        .iter()
+                        .any(|w| ps.contains(w))
+                }
         })
     }
 
