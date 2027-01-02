@@ -244,7 +244,9 @@ fn written_by(command: &str, cwd: &str, text: &LocalText) -> Option<Written> {
     if matched < text.need {
         return None;
     }
-    let path = if is_absolute(&file) {
+    let path = if let Some(path) = in_home(&file) {
+        path
+    } else if is_absolute(&file) {
         file.replace('\\', "/")
     } else {
         let folder = folder_of(&command[..at], cwd);
@@ -261,6 +263,13 @@ fn is_absolute(path: &str) -> bool {
     path.starts_with('/') || path.get(1..3).is_some_and(|d| d == ":\\" || d == ":/")
 }
 
+/// `~/x` with the home folder written out.
+fn in_home(path: &str) -> Option<String> {
+    let rest = path.strip_prefix('~')?.replace('\\', "/");
+    let home = etcetera::home_dir().ok()?;
+    Some(format!("{}{rest}", home.to_string_lossy()))
+}
+
 /// The folder a command started in `cwd` has changed to at its end.
 fn folder_of(command: &str, cwd: &str) -> String {
     let mut folder = cwd.replace('\\', "/");
@@ -270,8 +279,8 @@ fn folder_of(command: &str, cwd: &str) -> String {
             continue;
         }
         let to = word(command[at + 3..].trim_start()).replace('\\', "/");
-        folder = match to.strip_prefix('~').zip(etcetera::home_dir().ok()) {
-            Some((rest, home)) => format!("{}{rest}", home.to_string_lossy()),
+        folder = match in_home(&to) {
+            Some(path) => path,
             None if is_absolute(&to) => to,
             None => format!("{folder}/{to}"),
         };
@@ -347,7 +356,9 @@ fn written_parts(command: &str, name: &str) -> Vec<String> {
     let mut lines = command.lines();
     while let Some(line) = lines.next() {
         let Some(tag) = heredoc_tag(line) else {
-            let script = (line.contains(" -c ") || line.contains(" -e ")) && writes(line);
+            let script = (line.contains(" -c ") || line.contains(" -e "))
+                && runs_script(line)
+                && writes(line);
             let prints = line.contains("echo ") || line.contains("printf ");
             if script || edits_in_place(line) || prints && redirects_to(line, name) {
                 parts.push(unescaped(line));
@@ -517,6 +528,7 @@ mod tests {
             format!("git apply <<'E'\n+++ b/src/a/mod.rs\n-{LINE}\nE"),
             // Read or printed.
             format!("grep '{LINE}' src/a/mod.rs"),
+            format!("grep -e 'fs.writeFile(`{LINE}`)' src/a/mod.rs"),
             format!("echo '{LINE}'; cat src/a/mod.rs > /dev/null"),
             format!("git commit -F - src/a/mod.rs {body}"),
         ] {

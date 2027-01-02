@@ -691,13 +691,18 @@ pub(crate) fn merge(mut all: Vec<Found>, need: usize) -> Vec<Found> {
     // Without the target line, a match in another repository is a common line
     // (`Ok(())`), not a trace of this commit.
     all.retain(|f| f.hit.target || f.hit.qualified);
-    // An edit that wrote the line is better evidence than any command.
+    // An edit is better evidence than a command, unless it cannot be the writer:
+    // it may be of another file or repository, or came after the commit.
+    let doubt = |f: &Found| match (f.hit.target, f.hit.before_commit) {
+        (false, _) => 0,
+        (true, true) => 2 * u8::from(!f.hit.qualified) + u8::from(f.likely),
+        (true, false) => 4,
+    };
     all.sort_by(|a, b| {
-        let command = |f: &Found| f.hit.target && f.likely;
         b.hit
             .target
             .cmp(&a.hit.target)
-            .then(command(a).cmp(&command(b)))
+            .then(doubt(a).cmp(&doubt(b)))
             .then(order(&a.hit, &b.hit))
     });
     let mut seen = HashSet::new();
@@ -1449,6 +1454,22 @@ mod tests {
             vec!["writer", "touch"],
             "a target match beats more overlap"
         );
+    }
+
+    #[test]
+    fn a_command_outranks_only_an_edit_that_cannot_be_the_writer() {
+        let mut command = found("command", true, 2, None);
+        command.likely = true;
+        let mut later = found("later", true, 9, None);
+        later.hit.before_commit = false;
+        let mut elsewhere = found("elsewhere", true, 9, None);
+        elsewhere.hit.qualified = false;
+        let edit = found("edit", true, 1, None);
+        let ids: Vec<String> = merge(vec![later, elsewhere, command, edit], 2)
+            .into_iter()
+            .map(|f| f.hit.session_id)
+            .collect();
+        assert_eq!(ids, ["edit", "command", "elsewhere", "later"]);
     }
 
     #[test]

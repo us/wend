@@ -921,6 +921,15 @@ fn a_command_in_another_repository_wrote_nothing_here() {
         let v = why(&home, &repo, "retry.rs:2");
         assert_eq!(v["hits"], serde_json::json!([]), "{cd}: {v}");
     }
+    // The home folder written as `~`, in the name of the file.
+    let there = home.join("other");
+    std::fs::rename(&other, &there).unwrap();
+    let to = heredoc().replace("retry.rs", "~/other/retry.rs");
+    shell(&path, &repo, &to, true);
+    std::fs::remove_file(home.join("index.db")).ok();
+    let v = why(&home, &repo, "retry.rs:2");
+    assert_eq!(v["hits"], serde_json::json!([]), "{v}");
+    std::fs::rename(&there, &other).unwrap();
     // A `cd` into the repository is what counts, not where the session ran.
     let back = format!("cd '{}' && {}", repo.to_string_lossy(), heredoc());
     shell(&path, &other, &back, true);
@@ -929,7 +938,7 @@ fn a_command_in_another_repository_wrote_nothing_here() {
 }
 
 #[test]
-fn an_edit_ranks_above_a_command() {
+fn a_command_ranks_above_an_edit_that_may_be_elsewhere() {
     let (_tmp, home, repo) = bare(SHELL_CONTENT);
     let path = home.join(format!("projects/-x/{PARENT}.jsonl"));
     shell(&path, &repo, &heredoc(), true);
@@ -937,9 +946,9 @@ fn an_edit_ranks_above_a_command() {
     let gone = repo.parent().unwrap().join("gone");
     transcript_in(&home, SESSION, &gone, &gone.join("retry.rs"), SHELL_CONTENT);
     let v = why(&home, &repo, "retry.rs:2");
-    assert_eq!(v["hits"][0]["session_id"], SESSION, "{v}");
-    assert!(v["hits"][0].get("likely").is_none(), "{v}");
-    assert_eq!(v["hits"][1]["likely"], true, "{v}");
+    assert_eq!(v["hits"][0]["likely"], true, "{v}");
+    assert_eq!(v["hits"][1]["session_id"], SESSION, "{v}");
+    assert!(v["hits"][1].get("likely").is_none(), "{v}");
     assert!(!credited(&v), "{v}");
     // A confirmed one leaves no room for a guess.
     transcript(&home, SESSION, &repo.join("retry.rs"), SHELL_CONTENT);
