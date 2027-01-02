@@ -13,7 +13,7 @@ use crate::index::AssembledSession;
 use crate::search::now_ms;
 use crate::why::{is_injected_text, is_meta_text};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One keyword-search result row (message-level; grouped to sessions in search step).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -404,6 +404,72 @@ impl Store {
         }
         tx.commit()?;
         Ok(n > 0)
+    }
+
+    /// Drop the second row of a transcript that was indexed under two paths,
+    /// `others` being (other, read) folder pairs. Only a row whose file is
+    /// there, is the same file as the one indexed under the read path, and
+    /// holds nothing that row lacks: the index may be the only copy.
+    // No FTS optimize, unlike a real deletion: the same text stays indexed.
+    pub fn drop_linked_doubles(&mut self, others: &[(PathBuf, PathBuf)]) -> Result<()> {
+        if others.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        let rows: Vec<(i64, String)> = tx
+            .prepare("SELECT id, file_path FROM sessions")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (pk, path) in rows {
+            let Some(read) = others.iter().find_map(|(other, read)| {
+                let rest = Path::new(&path).strip_prefix(other).ok()?;
+                Some(read.join(rest))
+            }) else {
+                continue;
+            };
+            let real = |p: &Path| std::fs::canonicalize(p).ok();
+            if real(Path::new(&path)).is_none() || real(Path::new(&path)) != real(&read) {
+                continue;
+            }
+            let Some(kept) = tx
+                .query_row(
+                    "SELECT id FROM sessions WHERE file_path=?1",
+                    params![read.to_string_lossy()],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+            else {
+                continue;
+            };
+            let more: bool = tx.query_row(
+                "SELECT EXISTS(
+                     SELECT ts, uuid, CASE WHEN uuid IS NULL THEN type END,
+                            CASE WHEN uuid IS NULL THEN content_json END
+                     FROM messages WHERE session_fk=?1
+                     EXCEPT
+                     SELECT ts, uuid, CASE WHEN uuid IS NULL THEN type END,
+                            CASE WHEN uuid IS NULL THEN content_json END
+                     FROM messages WHERE session_fk=?2)",
+                params![pk, kept],
+                |r| r.get(0),
+            )?;
+            if more {
+                continue;
+            }
+            // A name the user gave lives in the row only.
+            tx.execute(
+                "UPDATE sessions SET (custom_title, title) =
+                     (SELECT custom_title, title FROM sessions WHERE id=?1)
+                 WHERE id=?2 AND custom_title IS NULL
+                   AND (SELECT custom_title FROM sessions WHERE id=?1) IS NOT NULL",
+                params![pk, kept],
+            )?;
+            tx.execute("DELETE FROM sessions WHERE id=?1", params![pk])?;
+            tx.execute("DELETE FROM relations WHERE source_path=?1", params![path])?;
+            tx.execute("DELETE FROM session_files WHERE path=?1", params![path])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Find sessions whose id starts with `id_prefix` (most recent first).
