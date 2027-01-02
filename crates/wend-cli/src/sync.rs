@@ -305,6 +305,11 @@ fn prepare(mut c: Candidate, inh: &Inherited) -> Result<Prepared> {
             if !s.lines().any(whole) {
                 bail!("no line of it can be read");
             }
+            // Its result on a later line could not be judged without the call.
+            let calls = |l: &&str| l.contains("tool_use\"") || l.contains("_call\"");
+            if s.lines().filter(|l| !whole(l)).any(|l| calls(&l)) {
+                bail!("a tool call in it is torn");
+            }
             s.split_inclusive('\n')
                 .map(|l| if whole(l) { l } else { "\n" })
                 .collect()
@@ -2586,21 +2591,29 @@ mod tests {
         let path = dir.path().join("s.jsonl");
         let mut raw = b"{\"cut\":\"caf\xC3\n".to_vec();
         raw.extend(claude_origin().bytes());
-        std::fs::write(&path, raw).unwrap();
-        let p = prepare(
-            Candidate {
-                kind: Kind::Claude,
-                key: "k".into(),
-                path: Some(path),
-                bytes: None,
-                size: 1,
-                mtime: 0,
-            },
-            &Inherited::default(),
-        )
-        .unwrap();
+        std::fs::write(&path, &raw).unwrap();
+        let candidate = || Candidate {
+            kind: Kind::Claude,
+            key: "k".into(),
+            path: Some(path.clone()),
+            bytes: None,
+            size: 1,
+            mtime: 0,
+        };
+        let p = prepare(candidate(), &Inherited::default()).unwrap();
         let sent = uploaded(&p);
         assert!(sent.contains("ordering guarantees"));
+        std::fs::write(
+            &path,
+            [
+                b"{\"type\":\"tool_use\",\"input\":\"\xC3\n",
+                claude_origin().as_bytes(),
+            ]
+            .concat(),
+        )
+        .unwrap();
+        let err = prepare(candidate(), &Inherited::default()).err().unwrap();
+        assert!(err.to_string().contains("torn"), "{err}");
         // Nothing can tell what a torn line held: it stays here, its place is kept.
         assert!(!sent.contains("caf") && sent.starts_with('\n'), "{sent}");
     }
