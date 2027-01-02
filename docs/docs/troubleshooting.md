@@ -78,7 +78,7 @@ wend update
 
 **`git blame of FILE:LINE (is the line inside the file?) failed`.** Run it inside the repository, with the file path relative to the current directory, and a line that exists. The line must be committed.
 
-**No session found.** Only edits Claude Code made are traced today, and only to lines committed from a checkout wend can match to a session. See [Why is this line here](#why).
+**No session found.** Only edits Claude Code made, and files its shell commands wrote on this machine, are traced today, and only to lines committed from a checkout wend can match to a session. See [Why is this line here](#why).
 
 ## More detail
 

@@ -27,9 +27,26 @@ When that message was only a short go-ahead, or was typed while the agent was al
 
 A line typed or pasted again is not the session's: when the same line already stood elsewhere in the file and nothing else in the commit points to a session, wend lists candidates and confirms none.
 
+## Lines a shell command wrote
+
+Agents also write files with a shell command: a heredoc into the file, a Python script that replaces text, `sed -i`. When no edit is confirmed, `wend why` looks for the line in the text of the commands your sessions and their subagents ran, and says so with care:
+
+```text
+likely written by a command in session d4e5f6a7-4444-4ddd-8ddd-000000000004 (you, 2026-11-01)  [claude|services] Add a retry budget
+```
+
+The command must write to a file, name this one, hold your line and one more line of the same commit, have ended without an error, and have run before the commit and not in another repository. wend reads the command's text, it does not see what the command did, so this is never a confirmed answer. Two cases are weaker still:
+
+- The commit added only that one line: then the line alone has to do.
+- The folder the command ran in is gone, so wend cannot tell which repository it was. The answer then adds "maybe in another repository".
+
+An edit that holds the line is always listed first. A command that wrote the file and then failed, for example because a test after it failed, is not counted.
+
+With `--json` such a hit has `"likely": true` (the field is absent otherwise) and `"confirmed": false`, and its `file` is the name the command used. The commands are searched on your machine only; the cloud and teams are not asked for them.
+
 ## Lines a subagent wrote
 
-Subagents write their own transcripts, which are not in the index. `wend why` reads them when you ask, and parses only those where an edit of that file holds your line, at most 50, the nearest to the commit. The line's text is used for this on your machine only.
+Subagents write their own transcripts, which are not in the index. `wend why` reads them when you ask, and parses only those where an edit of that file holds your line, at most 50, the nearest to the commit, and as many where a shell command does. The line's text is used for this on your machine only.
 
 The answer names the session that started the subagent, since that is the one you can open:
 

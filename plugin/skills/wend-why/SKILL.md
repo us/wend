@@ -17,7 +17,10 @@ record.
      repository before the commit; only that one may be cited as "wrote it".
      Its `ask` (the asking message) and `before` (the agent's text before the
      edit) are the reasoning.
-   - A hit with `"target": true` but `"confirmed": false` also wrote the line
+   - A hit with `"likely": true` is a shell command that holds the line: say
+     "likely written by", never "wrote it". With `"qualified": false` it may
+     have run in another repository: say that too.
+   - Any other hit with `"target": true` but `"confirmed": false` also wrote the line
      somewhere else or later: call it a candidate, not the writer. Hits with
      `"target": false` only touched the same commit.
    - `"sensitive": true` (the line or file may hold a secret) or

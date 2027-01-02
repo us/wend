@@ -200,7 +200,9 @@ every team you are in, when you are logged in. The answer is the session that
 wrote the line, the message that asked for it and what the agent said just
 before, or "no session you can see in wend wrote this line" with blame's
 author and date. Lines that look like secrets are never hashed; when the
-target line is one of them, `wend why` sends nothing and says so. Codex and
+target line is one of them, `wend why` sends nothing and says so. When no edit
+is confirmed, a shell command in a local session that holds the line is shown as
+"likely written by a command", never as confirmed. Codex and
 opencode edits are not traced yet.
 
 The **`wend-why`** skill answers "why is this like this / why did we choose X"
