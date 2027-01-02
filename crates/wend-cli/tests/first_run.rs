@@ -516,6 +516,29 @@ fn logged_in(home: &Path, args: &[&str], server: &str) -> (bool, String, String)
 }
 
 #[test]
+fn a_session_gone_from_both_folders_it_was_in_is_asked_from_the_cloud() {
+    let home = tempfile::tempdir().unwrap();
+    session(home.path(), ONE, "retry the webhook with a backoff");
+    ok(home.path(), &["index"]);
+    let projects = home.path().join("projects");
+    let first = projects.join("-work-payments").join(format!("{ONE}.jsonl"));
+    let second = projects.join("-work-moved").join(format!("{ONE}.jsonl"));
+    std::fs::create_dir_all(second.parent().unwrap()).unwrap();
+    std::fs::rename(&first, &second).unwrap();
+    ok(home.path(), &["index"]);
+    let (server, seen) = fake_server(vec![("GET ", r#"401 {}"#.into())]);
+
+    // Still in its second folder: this machine has it.
+    let (ok_, out, err) = logged_in(home.path(), &["resume", "11111111"], &server);
+    assert!(ok_ && out.contains(ONE), "{out}{err}");
+    assert!(seen.lock().unwrap().is_empty());
+
+    std::fs::remove_file(&second).unwrap();
+    let (ok_, _, err) = logged_in(home.path(), &["resume", "11111111"], &server);
+    assert!(!ok_ && err.contains("not authorized"), "{err}");
+}
+
+#[test]
 fn a_deleted_transcript_the_cloud_does_not_have_is_read_from_the_index() {
     let home = tempfile::tempdir().unwrap();
     session(home.path(), ONE, "retry the webhook with a backoff");
