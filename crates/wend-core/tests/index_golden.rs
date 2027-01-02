@@ -875,6 +875,27 @@ fn a_deleted_session_leaves_no_text_in_the_index() {
     );
 }
 
+/// Claude Code deletes old transcripts: from then on the index holds the only
+/// local copy, so a full run must not drop it.
+#[test]
+fn a_full_index_run_keeps_a_session_whose_transcript_was_deleted() {
+    let (dir, projects) = temp_projects();
+    let codex = dir.path().join("codex");
+    let sources = Sources {
+        claude: &projects,
+        codex: &codex,
+        opencode_db: None,
+    };
+    let mut store = Store::open_in_memory().unwrap();
+    index_all_sources(&mut store, &sources, false, &mut |_, _| {}).unwrap();
+
+    std::fs::remove_file(projects.join("-Users-dev-proj").join("basic_session.jsonl")).unwrap();
+    index_all_sources(&mut store, &sources, false, &mut |_, _| {}).unwrap();
+
+    assert_eq!(store.session_count().unwrap(), 1);
+    assert_eq!(store.message_count().unwrap(), 7);
+}
+
 /// A full-text segment per message made a first index spend its time merging.
 #[test]
 fn a_session_goes_into_the_full_text_index_in_few_pieces() {

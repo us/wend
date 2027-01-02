@@ -430,3 +430,59 @@ fn sessions_are_found_where_the_agents_were_told_to_keep_them() {
     assert_eq!(claude, at(".claude").join("projects"));
     assert_eq!(codex, at(".codex").join("sessions"));
 }
+
+#[test]
+fn doctor_says_how_many_sessions_only_the_index_still_holds() {
+    let home = tempfile::tempdir().unwrap();
+    session(home.path(), ONE, "retry the webhook with a backoff");
+    session(home.path(), TWO, "webhook signature is wrong");
+    let opencode = home.path().join("opencode.db");
+    let db = rusqlite::Connection::open(&opencode).unwrap();
+    db.execute_batch(
+        "CREATE TABLE session (id TEXT, directory TEXT, title TEXT, time_created INTEGER,
+             time_updated INTEGER, time_compacting INTEGER);
+         CREATE TABLE message (id TEXT, session_id TEXT, data TEXT, time_created INTEGER);
+         CREATE TABLE part (id TEXT, message_id TEXT, data TEXT, time_created INTEGER);
+         INSERT INTO session VALUES ('ses_kept', '/work', 'kept', 1, 1, NULL),
+             ('ses_dropped', '/work', 'dropped', 2, 2, NULL);",
+    )
+    .unwrap();
+    let doctor = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_wend"))
+            .arg("doctor")
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("WEND_CREDENTIALS", home.path().join("credentials.json"))
+            .env("WEND_PROJECTS", home.path().join("projects"))
+            .env("WEND_CODEX_SESSIONS", home.path().join("codex"))
+            .env("WEND_DB", home.path().join("index.db"))
+            .env("WEND_OPENCODE_DB", &opencode)
+            .env_remove("WEND_TOKEN")
+            .env_remove("WEND_SERVER")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let file = |id: &str| {
+        home.path()
+            .join("projects")
+            .join("-work-payments")
+            .join(format!("{id}.jsonl"))
+    };
+    assert!(!doctor().contains("index only"));
+
+    // Packed beside its path is still on disk.
+    std::fs::rename(file(ONE), file(ONE).with_extension("jsonl.gz")).unwrap();
+    assert!(!doctor().contains("index only"));
+
+    std::fs::remove_file(file(TWO)).unwrap();
+    let out = doctor();
+    assert!(out.contains("index only:   1 session with"), "{out}");
+    assert!(out.contains("the only local copy of it"), "{out}");
+
+    db.execute("DELETE FROM session WHERE id='ses_dropped'", [])
+        .unwrap();
+    let out = doctor();
+    assert!(out.contains("index only:   2 sessions with"), "{out}");
+}
