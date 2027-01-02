@@ -16,7 +16,7 @@ pub(crate) fn is_sensitive(s: &str) -> bool {
     });
     let cmd = CMD.get_or_init(|| {
         Regex::new(
-            r"(?:^|[\s;&|(`])(?:printenv\b|env\s*(?:$|[;&|)<])|gh\s+auth\s+token|aws\s+configure\s+export-credentials|docker\s+compose\s+config|docker-compose\s+config|terraform\s+output|vercel\s+env\s+pull|heroku\s+config|kubectl\s+get\s+secrets?|(?i:gci|dir|ls|get-childitem)\s+(?i:env:))",
+            r"(?:^|[\s;&|(`])(?:printenv\b|env\s*(?:$|[;&|)<])|gh\s+auth\s+token|aws\s+configure\s+export-credentials|docker\s+compose\s+config|docker-compose\s+config|terraform\s+output|vercel\s+env\s+pull|heroku\s+config|kubectl\s+get\s+secrets?|(?i:gci|dir|ls|get-childitem)\s+(?i:env:))|(?m:(?:^|[;&|(`])[ \t]*env[ \t]*$)",
         )
         .expect("sensitive command pattern must compile")
     });
