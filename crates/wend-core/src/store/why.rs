@@ -2,12 +2,14 @@
 //! indexes from before v7, and looked up by `why`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
+use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{schema, SearchFilters, Store, PARSER_VERSION};
 use crate::error::Result;
-use crate::model::{Block, Routed};
+use crate::model::{Block, MessageRecord, Routed};
 use crate::parser::routing;
 use crate::why::{
     is_meta_text, key_cmp, order, path_qualifies, root_contains, without_paste_tags, Key, Span,
@@ -21,6 +23,10 @@ const BEFORE_CHARS: usize = 600;
 /// A user message shorter than this ("go", "yes do it") is a go-ahead; the
 /// previous substantive one is shown with it.
 const GO_AHEAD_CHARS: usize = 20;
+/// Subagent transcripts that hold the line and are parsed, at most.
+const MAX_SUBAGENTS: usize = 50;
+/// Characters of a subagent's prompt kept as its task.
+const TASK_CHARS: usize = 300;
 
 pub(super) fn insert_spans(c: &Connection, session_fk: i64, spans: &[Span]) -> Result<()> {
     let mut stmt = c.prepare_cached(
@@ -319,47 +325,310 @@ impl Store {
              FROM messages WHERE session_fk=?1 AND line_no<=?2 ORDER BY line_no DESC",
         )?;
         let mut rows = stmt.query(params![session_fk, h.line_no])?;
-        let mut assistant: Vec<String> = Vec::new();
+        let mut passage = Passage::default();
         while let Some(r) = rows.next()? {
-            let role: String = r.get(1)?;
             let text = text_of(&blocks(&r.get::<_, String>(2)?));
-            if text.is_empty() {
-                continue; // tool calls or tool results only
-            }
-            if role == "assistant" {
-                if h.ask.is_none() {
-                    assistant.push(text);
-                }
-                continue;
-            }
-            let compact: i64 = r.get(4)?;
-            let meta = r
-                .get::<_, Option<i64>>(3)?
-                .map_or_else(|| is_meta_text(&text), |m| m != 0);
-            if role != "user" || compact != 0 || meta {
-                continue;
-            }
-            let text = without_paste_tags(&text).trim().to_string();
-            // Short, or said in passing while the agent worked: not the request.
-            let aside =
-                text.chars().count() < GO_AHEAD_CHARS || r.get::<_, String>(5)? == routing::QUEUED;
-            if h.ask.is_none() {
-                h.ask = Some(text);
-                h.ask_line = Some(r.get(0)?);
-                if !aside {
-                    break;
-                }
-            } else if !aside {
-                h.context = Some(text);
+            let done = passage.take(
+                h,
+                Row {
+                    line_no: r.get(0)?,
+                    role: &r.get::<_, String>(1)?,
+                    text,
+                    meta: r.get::<_, Option<i64>>(3)?.map(|m| m != 0),
+                    compact: r.get::<_, i64>(4)? != 0,
+                    queued: r.get::<_, String>(5)? == routing::QUEUED,
+                },
+            );
+            if done {
                 break;
             }
         }
-        assistant.reverse();
-        let all = assistant.join("\n");
-        let skip = all.chars().count().saturating_sub(BEFORE_CHARS);
-        h.before = all.chars().skip(skip).collect();
+        passage.finish(h);
         Ok(())
     }
+
+    /// Turn a subagent's hit into one of the session that started it, which is
+    /// the one a person can open: its id, title and project, and the last
+    /// request typed at or before `start`, when the subagent started (the
+    /// person may have typed something else since). A parent that is not in
+    /// the index leaves `file_path` empty and no request.
+    pub fn to_parent(&self, h: &mut WhyHit, parent: &str, start: Option<i64>) -> Result<()> {
+        h.session_id = parent.to_string();
+        (h.ask, h.ask_line, h.context) = (None, None, None);
+        h.title.clear();
+        h.file_path.clear();
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, COALESCE(title,''), COALESCE(project_name,''), project_path,
+                        COALESCE(file_path,''), last_ts
+                 FROM sessions WHERE session_id=?1 AND COALESCE(source_kind,'claude')='claude'
+                 LIMIT 1",
+                params![parent],
+                |r| {
+                    let pk: i64 = r.get(0)?;
+                    h.title = r.get(1)?;
+                    h.project = r.get(2)?;
+                    h.project_path = r.get(3)?;
+                    h.file_path = r.get(4)?;
+                    h.last_ts = r.get(5)?;
+                    Ok(pk)
+                },
+            )
+            .optional()?;
+        let (Some(pk), Some(start)) = (row, start) else {
+            return Ok(());
+        };
+        let last: Option<i64> = self.conn.query_row(
+            "SELECT MAX(line_no) FROM messages WHERE session_fk=?1 AND ts<=?2",
+            params![pk, start],
+            |r| r.get(0),
+        )?;
+        if let Some(line_no) = last {
+            let mut asked = h.clone();
+            asked.line_no = line_no;
+            self.fill_passage(pk, &mut asked)?;
+            (h.ask, h.ask_line, h.context) = (asked.ask, asked.ask_line, asked.context);
+        }
+        Ok(())
+    }
+
+    /// When the session of the transcript `file_path` started.
+    pub fn started_at(&self, file_path: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT first_ts FROM sessions WHERE file_path=?1 LIMIT 1",
+                params![file_path],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+}
+
+/// One message, read backwards from an edit.
+struct Row<'a> {
+    line_no: i64,
+    role: &'a str,
+    text: String,
+    meta: Option<bool>,
+    compact: bool,
+    queued: bool,
+}
+
+/// The passage before an edit, filled from its messages, newest first.
+#[derive(Default)]
+struct Passage {
+    assistant: Vec<String>,
+}
+
+impl Passage {
+    /// Take the next older message into `h`; true once nothing more is needed.
+    fn take(&mut self, h: &mut WhyHit, r: Row) -> bool {
+        if r.text.is_empty() {
+            return false; // tool calls or tool results only
+        }
+        if r.role == "assistant" {
+            if h.ask.is_none() {
+                self.assistant.push(r.text);
+            }
+            return false;
+        }
+        let meta = r.meta.unwrap_or_else(|| is_meta_text(&r.text));
+        if r.role != "user" || r.compact || meta {
+            return false;
+        }
+        let text = without_paste_tags(&r.text).trim().to_string();
+        // Short, or said in passing while the agent worked: not the request.
+        let aside = text.chars().count() < GO_AHEAD_CHARS || r.queued;
+        if h.ask.is_none() {
+            h.ask = Some(text);
+            h.ask_line = Some(r.line_no);
+            !aside
+        } else if !aside {
+            h.context = Some(text);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn finish(mut self, h: &mut WhyHit) {
+        self.assistant.reverse();
+        let all = self.assistant.join("\n");
+        let skip = all.chars().count().saturating_sub(BEFORE_CHARS);
+        h.before = all.chars().skip(skip).collect();
+    }
+}
+
+/// A subagent transcript that wrote some of the hashed lines. `hit` still
+/// carries the subagent's own id; [`Store::to_parent`] turns it.
+pub struct SubagentHit {
+    pub hit: WhyHit,
+    pub transcript: PathBuf,
+    /// When the subagent started.
+    pub start: Option<i64>,
+    /// The prompt it was given, cut short.
+    pub task: Option<String>,
+}
+
+/// The subagents under `projects_dir` that wrote `line`, the blamed line
+/// itself, into a file called `name`. Subagent transcripts are not indexed, so
+/// they are read now: only those where one record holds an `Edit` or `Write`
+/// call, the name and the line are parsed, the [`MAX_SUBAGENTS`] nearest to
+/// the commit. `line` stays on this machine: it is not part of `q`.
+/// `folder_in_repo` is asked about the folder a subagent ran in.
+pub fn why_subagents(
+    projects_dir: &Path,
+    name: &str,
+    line: &str,
+    q: &WhyQuery,
+    folder_in_repo: &(dyn Fn(&str) -> bool + Sync),
+) -> Result<Vec<SubagentHit>> {
+    // A project folder linked a second time lists its files twice.
+    let mut seen = HashSet::new();
+    let mut files = crate::index::discover_subagents(projects_dir)?.0;
+    files.retain(|f| seen.insert(std::fs::canonicalize(f).unwrap_or_else(|_| f.clone())));
+    // As both stand inside a JSON string.
+    let escaped = |s: &str| {
+        let quoted = serde_json::Value::from(s).to_string();
+        quoted[1..quoted.len() - 1].to_string()
+    };
+    let (name, line) = (escaped(name), escaped(line.trim()));
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .map_err(|e| crate::Error::InvalidData(e.to_string()))?;
+    Ok(pool.install(|| {
+        let mut holding: Vec<(u64, PathBuf)> = files
+            .into_par_iter()
+            .filter_map(|f| {
+                let at = written_at(&f, &name, &line)?;
+                let away = q.commit_time.map_or_else(
+                    // No commit yet: the newest first.
+                    || u64::MAX - at.max(0) as u64,
+                    |c| at.abs_diff(c),
+                );
+                Some((away, f))
+            })
+            .collect();
+        holding.sort();
+        holding.truncate(MAX_SUBAGENTS);
+        holding
+            .into_par_iter()
+            .filter_map(|(_, f)| transcript_hit(f, q, folder_in_repo))
+            .collect()
+    }))
+}
+
+/// The time of the first record of `path` that is an `Edit` or `Write` call
+/// holding `name` and `line`.
+fn written_at(path: &Path, name: &str, line: &str) -> Option<i64> {
+    let bytes = std::fs::read(path).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    // Most files never mention the line: one scan over the whole rules them out.
+    if !text.contains(line) {
+        return None;
+    }
+    text.lines()
+        .filter(|l| {
+            l.contains(line)
+                && l.contains(name)
+                && (l.contains(r#""name":"Edit""#) || l.contains(r#""name":"Write""#))
+        })
+        .find_map(|l| {
+            let v = crate::parser::json_line(l).ok()?;
+            Some(routing::ts_ms(&v).unwrap_or(0))
+        })
+}
+
+fn transcript_hit(
+    path: PathBuf,
+    q: &WhyQuery,
+    folder_in_repo: &(dyn Fn(&str) -> bool + Sync),
+) -> Option<SubagentHit> {
+    let messages: Vec<MessageRecord> = crate::parser::parse_file(&path)
+        .ok()?
+        .records
+        .into_iter()
+        .filter_map(|(_, r)| match r {
+            Routed::Message(m) => Some(m),
+            _ => None,
+        })
+        .collect();
+    let ts_of: HashMap<i64, i64> = messages
+        .iter()
+        .filter_map(|m| Some((m.line_no as i64, m.ts?)))
+        .collect();
+    let wanted: HashSet<i64> = q.hashes.iter().copied().collect();
+    let mut edits = BTreeMap::new();
+    let spans = crate::why::extract_spans(
+        messages
+            .iter()
+            .map(|m| (m.line_no as i64, m.blocks.as_slice())),
+    );
+    for s in spans.into_iter().filter(|s| wanted.contains(&s.hash)) {
+        edits
+            .entry((s.line_no, s.file.clone()))
+            .or_insert_with(|| Edit {
+                line_no: s.line_no,
+                file: s.file,
+                ts: ts_of.get(&s.line_no).copied(),
+                hashes: HashSet::new(),
+            })
+            .hashes
+            .insert(s.hash);
+    }
+    let cwd = messages.iter().find_map(|m| m.cwd.clone());
+    let candidate = Candidate {
+        session_fk: 0,
+        session_id: path.file_stem()?.to_string_lossy().into_owned(),
+        source: "claude".into(),
+        title: String::new(),
+        project: cwd
+            .as_deref()
+            .and_then(|c| Path::new(c).file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        project_path: cwd.clone(),
+        file_path: path.to_string_lossy().into_owned(),
+        last_ts: messages.iter().filter_map(|m| m.ts).max(),
+        edits,
+    };
+    let (_, mut hit) = best_edit(candidate, q, &|_| {
+        cwd.as_deref().is_some_and(folder_in_repo)
+    })?;
+    let mut passage = Passage::default();
+    for m in messages.iter().rev() {
+        if m.line_no as i64 > hit.line_no {
+            continue;
+        }
+        let row = Row {
+            line_no: m.line_no as i64,
+            role: m.role.as_deref().unwrap_or(""),
+            text: text_of(&m.blocks),
+            meta: Some(m.is_meta),
+            compact: m.is_compact_summary,
+            queued: false,
+        };
+        if passage.take(&mut hit, row) {
+            break;
+        }
+    }
+    passage.finish(&mut hit);
+    let task = messages
+        .iter()
+        .filter(|m| m.role.as_deref() == Some("user") && !m.is_meta)
+        .map(|m| text_of(&m.blocks))
+        .find(|t| !t.is_empty())
+        .map(|t| t.chars().take(TASK_CHARS).collect());
+    Some(SubagentHit {
+        hit,
+        transcript: path,
+        start: messages.iter().find_map(|m| m.ts),
+        task,
+    })
 }
 
 /// Call `f` with the number (the parser's own: 1-based physical lines) and the

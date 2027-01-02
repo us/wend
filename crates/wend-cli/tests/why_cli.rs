@@ -237,6 +237,13 @@ fn an_edit_in_a_worktree_of_the_same_repository_is_confirmed() {
 /// A server that records each request body and answers `/v1/why` with one
 /// hit of [`SESSION`] as the server qualified it, `/v1/teams` with none.
 fn recording_server() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    recording_server_with(SESSION)
+}
+
+/// [`recording_server`], its hit being `session`'s.
+fn recording_server_with(
+    session: &'static str,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{BufRead, BufReader, Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -264,7 +271,7 @@ fn recording_server() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>)
                 seen.lock()
                     .unwrap()
                     .push(String::from_utf8_lossy(&body).into_owned());
-                serde_json::json!({"hits":[{"session_id":SESSION,"source":"claude","title":"",
+                serde_json::json!({"hits":[{"session_id":session,"source":"claude","title":"",
                     "project":"repo","last_ts":1,"target":true,"qualified":true,
                     "before_commit":true,"distance_ms":1,"matched":2,"line_no":2,"ts":1,
                     "file":"retry.rs","ask":"from the cloud","ask_line":1,"context":null,
@@ -470,4 +477,276 @@ fn a_move_that_repeats_or_changes_the_line_credits_nobody() {
         }
     }
     assert!(bad.is_empty(), "credited: {bad:?}");
+}
+
+const PARENT: &str = "b16c8f3e-7777-4888-8999-aaaabbbbcccc";
+
+/// A scratch home and a repository whose `retry.rs` holds `content`,
+/// committed at 10:00, with no session yet.
+fn bare(content: &str) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let repo = plain(std::fs::canonicalize(tmp.path()).unwrap()).join("repo");
+    std::fs::create_dir_all(home.join("projects/-x")).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    commit(&repo, "retry.rs", content);
+    (tmp, home, repo)
+}
+
+fn user(cwd: &Path, at: &str, text: &str) -> serde_json::Value {
+    serde_json::json!({"type":"user","uuid":at,"sessionId":PARENT,"cwd":cwd.to_string_lossy(),
+        "timestamp":format!("2026-11-01T{at}.000Z"),
+        "message":{"role":"user","content":text}})
+}
+
+fn write_lines(path: &Path, records: &[serde_json::Value]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text: String = records.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(path, text).unwrap();
+}
+
+/// The session a person ran in `cwd`: a request, the subagent it started at
+/// 09:00:10, and something else typed while that one worked.
+fn parent(home: &Path, cwd: &Path) {
+    write_lines(
+        &home.join(format!("projects/-x/{PARENT}.jsonl")),
+        &[
+            user(
+                cwd,
+                "09:00:00",
+                "add a retry budget of seven, the API rate limits us",
+            ),
+            user(
+                cwd,
+                "09:00:30",
+                "and write the release notes in the meantime",
+            ),
+        ],
+    );
+}
+
+/// A subagent of [`PARENT`] that ran in `cwd` and wrote `file` at `at`.
+fn subagent(home: &Path, name: &str, cwd: &Path, file: &Path, content: &str, at: &str) {
+    let path = home.join(format!("projects/-x/{PARENT}/subagents/{name}.jsonl"));
+    let c = cwd.to_string_lossy();
+    write_lines(
+        &path,
+        &[
+            user(cwd, "09:00:10", "Give the client a retry budget"),
+            serde_json::json!({"type":"assistant","uuid":"a1","sessionId":PARENT,"cwd":c,
+                "isSidechain":true,"timestamp":format!("2026-11-01T{at}.000Z"),
+                "message":{"role":"assistant","content":[
+                    {"type":"text","text":"Seven retries keeps us under the limit."},
+                    {"type":"tool_use","id":"t1","name":"Write",
+                     "input":{"file_path":file.to_string_lossy(),"content":content}}]}}),
+            serde_json::json!({"type":"user","uuid":"u2","sessionId":PARENT,"cwd":c,
+                "isSidechain":true,"timestamp":format!("2026-11-01T{at}.500Z"),
+                "message":{"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"t1","content":"File created"}]}}),
+        ],
+    );
+}
+
+fn only_hit(v: &serde_json::Value) -> &serde_json::Value {
+    let hits = v["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{v}");
+    &hits[0]
+}
+
+#[test]
+fn a_subagents_line_is_its_parent_sessions() {
+    let (_tmp, home, repo) = bare(CONTENT);
+    parent(&home, &repo);
+    subagent(
+        &home,
+        "agent-a1",
+        &repo,
+        &repo.join("retry.rs"),
+        CONTENT,
+        "09:01:00",
+    );
+    // The project folder, linked a second time.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(home.join("projects/-x"), home.join("projects/-y")).unwrap();
+
+    let v = why(&home, &repo, "retry.rs:1");
+    let hit = only_hit(&v);
+    assert_eq!(hit["session_id"], PARENT, "{v}");
+    assert_eq!(hit["confirmed"], true, "{v}");
+    assert_eq!(hit["subagent"]["id"], "agent-a1", "{v}");
+    assert_eq!(hit["subagent"]["task"], "Give the client a retry budget");
+    assert!(hit["subagent"]["file"]
+        .as_str()
+        .unwrap()
+        .ends_with("agent-a1.jsonl"));
+    assert_eq!(
+        hit["ask"], "add a retry budget of seven, the API rate limits us",
+        "typed before the subagent started, not before its edit"
+    );
+    assert_eq!(hit["before"], "Seven retries keeps us under the limit.");
+
+    let out = wend(&home, &repo, &["why", "retry.rs:1"], false);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.starts_with(&format!("written by a subagent of session {PARENT}")),
+        "{text}"
+    );
+    assert!(text.contains("subagent, before the edit: Seven"), "{text}");
+    assert!(
+        text.contains(&format!("read it: wend show {PARENT}")),
+        "{text}"
+    );
+
+    // Indexed as a session of its own, it still reads as its parent's.
+    let out = wend(&home, &repo, &["index", "--include-subagents"], false);
+    assert!(out.status.success());
+    let v = why(&home, &repo, "retry.rs:1");
+    assert_eq!(only_hit(&v)["session_id"], PARENT, "{v}");
+    assert_eq!(only_hit(&v)["confirmed"], true, "{v}");
+    // Also once its transcript is gone and only the index has it.
+    std::fs::remove_dir_all(home.join(format!("projects/-x/{PARENT}"))).unwrap();
+    let v = why(&home, &repo, "retry.rs:1");
+    assert_eq!(only_hit(&v)["session_id"], PARENT, "{v}");
+    assert_eq!(only_hit(&v)["subagent"]["id"], "agent-a1", "{v}");
+    assert_eq!(
+        only_hit(&v)["ask"],
+        "add a retry budget of seven, the API rate limits us",
+        "{v}"
+    );
+}
+
+#[test]
+fn a_subagent_in_another_repository_is_only_a_candidate() {
+    let (tmp, home, repo) = bare(CONTENT);
+    let other = repo.parent().unwrap().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q"]);
+    commit(&other, "a.txt", "a\n");
+    // The parent ran in the asking repository; only the subagent's folder says
+    // where the edit was made.
+    parent(&home, &repo);
+    subagent(
+        &home,
+        "agent-a1",
+        &other,
+        &other.join("retry.rs"),
+        CONTENT,
+        "09:01:00",
+    );
+    for gone in [false, true] {
+        if gone {
+            std::fs::remove_dir_all(tmp.path().join("other")).unwrap();
+        }
+        let v = why(&home, &repo, "retry.rs:1");
+        assert_eq!(only_hit(&v)["session_id"], PARENT, "{v}");
+        assert_eq!(only_hit(&v)["confirmed"], false, "deleted: {gone}, {v}");
+    }
+}
+
+#[test]
+fn a_nested_or_cut_subagent_file_is_read_without_its_parent() {
+    let (_tmp, home, repo) = bare(CONTENT);
+    subagent(
+        &home,
+        "workflows/wf_1/agent-a3",
+        &repo,
+        &repo.join("retry.rs"),
+        CONTENT,
+        "09:01:00",
+    );
+    // Cut in the middle of a later line, as a file still being written is.
+    let path = home.join(format!(
+        "projects/-x/{PARENT}/subagents/workflows/wf_1/agent-a3.jsonl"
+    ));
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit""#);
+    std::fs::write(&path, text).unwrap();
+
+    let v = why(&home, &repo, "retry.rs:1");
+    let hit = only_hit(&v);
+    assert_eq!(hit["session_id"], PARENT, "{v}");
+    assert_eq!(hit["confirmed"], true, "{v}");
+    assert_eq!(hit["ask"], serde_json::Value::Null, "{v}");
+    let out = wend(&home, &repo, &["why", "retry.rs:1"], false);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("wend show"), "nothing to show: {text}");
+    assert!(text.contains("agent-a3.jsonl"), "{text}");
+}
+
+#[test]
+fn a_line_with_quotes_backslashes_tabs_and_accents_is_found() {
+    let content = "fn one_two_three() {}\n    let s = \"caf\u{e9} \\\\ \\\"q\\\"\";\t// tab\n";
+    let (_tmp, home, repo) = bare(content);
+    subagent(
+        &home,
+        "agent-a1",
+        &repo,
+        &repo.join("retry.rs"),
+        content,
+        "09:01:00",
+    );
+    let v = why(&home, &repo, "retry.rs:2");
+    assert_eq!(only_hit(&v)["confirmed"], true, "{v}");
+}
+
+#[test]
+fn a_common_line_takes_the_files_nearest_the_commit_in_little_time() {
+    let content = "fn flush_the_queue_now() -> Result<(), ()> {\n    return Ok(());\n}\n";
+    let (_tmp, home, repo) = bare(content);
+    for i in 0..200 {
+        let file = repo.join("retry.rs");
+        let common = "    return Ok(());\n";
+        subagent(
+            &home,
+            &format!("agent-c{i}"),
+            &repo,
+            &file,
+            common,
+            "01:00:00",
+        );
+    }
+    // Sorts after all of them by name.
+    subagent(
+        &home,
+        "agent-z",
+        &repo,
+        &repo.join("retry.rs"),
+        content,
+        "09:59:00",
+    );
+    let start = std::time::Instant::now();
+    let v = why(&home, &repo, "retry.rs:2");
+    let took = start.elapsed();
+    assert_eq!(v["hits"][0]["subagent"]["id"], "agent-z", "{v}");
+    assert_eq!(v["hits"][0]["confirmed"], true, "{v}");
+    assert!(took.as_secs() < 2, "{took:?}");
+}
+
+#[test]
+fn the_lines_text_is_not_sent_and_an_uploaded_subagent_shows_once() {
+    let (_tmp, home, repo) = bare(CONTENT);
+    subagent(
+        &home,
+        "agent-a1",
+        &repo,
+        &repo.join("retry.rs"),
+        CONTENT,
+        "09:01:00",
+    );
+    // The server knows the uploaded subagent under its own id.
+    let (server, bodies) = recording_server_with("agent-a1");
+    let out = wend_at(
+        &home,
+        &repo,
+        &["why", "retry.rs:1", "--json"],
+        Some(&server),
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(only_hit(&v)["session_id"], PARENT, "{v}");
+    let sent = bodies.lock().unwrap()[0].clone();
+    assert!(
+        !sent.contains("retry_budget") && !sent.contains("retry.rs"),
+        "{sent}"
+    );
 }

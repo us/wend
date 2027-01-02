@@ -7,6 +7,7 @@
 mod keep;
 pub mod schema;
 mod why;
+pub use why::{why_subagents, SubagentHit};
 
 use crate::error::Result;
 use crate::index::AssembledSession;
