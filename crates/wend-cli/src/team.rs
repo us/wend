@@ -78,6 +78,17 @@ struct Team {
     other_machines: Vec<OtherMachine>,
 }
 
+impl Team {
+    fn id_and_owner(&self) -> String {
+        let owner = self.members.iter().find(|m| m.role == "owner");
+        match owner {
+            _ if self.role == "owner" => format!("{} (yours)", self.id),
+            Some(m) => format!("{} (owner {})", self.id, m.email),
+            None => self.id.clone(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Overlap {
     #[serde(default)]
@@ -255,10 +266,7 @@ impl Teams {
             match named.as_slice() {
                 [] => {}
                 [one] => return Ok(one),
-                many => bail!(
-                    "{}",
-                    same_name(a, many.iter().map(|t| format!("{} ({})", t.id, t.role)))
-                ),
+                many => bail!("{}", same_name(a, many.iter().map(|t| t.id_and_owner()))),
             }
             if let Some(p) = self.pending_for_me.iter().find(|p| p.team == a) {
                 bail!("{}", accept_hint(p));
@@ -1886,7 +1894,8 @@ pub(crate) mod tests {
         // Two people may each have made a team of one name: never a guess.
         let two: Teams = serde_json::from_value(json!({
             "teams": [
-                {"id": 3, "name": "backend", "role": "member"},
+                {"id": 3, "name": "backend", "role": "member", "members": [
+                    {"email": "me@x.io", "role": "member"}, {"email": "ada@x.io", "role": "owner"}]},
                 {"id": 8, "name": "backend", "role": "owner"}
             ],
             "pending_for_me": [
@@ -1897,7 +1906,7 @@ pub(crate) mod tests {
         }))
         .unwrap();
         let err = two.pick(Some("backend")).err().unwrap().to_string();
-        assert!(err.contains("3 (member), 8 (owner)"), "{err}");
+        assert!(err.contains("3 (owner ada@x.io), 8 (yours)"), "{err}");
         assert_eq!(two.pick(Some("8")).unwrap().role, "owner");
         let err = two.waiting("web").err().unwrap().to_string();
         assert!(err.contains("5 (from a@x.io), 6 (from b@x.io)"), "{err}");
