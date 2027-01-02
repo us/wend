@@ -84,7 +84,7 @@ wend search "export" --project payments --since 30
     Stream the invoice [export]
 ```
 
-Tool output is not a role. Command output and file contents ride inside user and assistant messages, so they cannot be filtered out on their own.
+`--role user` leaves out tool results and what the program writes into your turn (reminders, skill texts, summaries, hook output, messages of other agents), with and without `--live`. Tool output is not a role of its own: without the filter, command output and file contents are searched as well.
 
 ## JSON output
 

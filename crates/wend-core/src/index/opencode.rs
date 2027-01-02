@@ -590,6 +590,19 @@ mod tests {
         assert_eq!(s.messages.len(), 1);
         assert_eq!(s.messages[0].fts_text, "do the thing");
         assert_eq!(s.messages[0].role.as_deref(), Some("user"));
+
+        // A typed message of this source is the user's own too.
+        let mut store = crate::store::Store::open_in_memory().unwrap();
+        let sources = crate::index::Sources {
+            claude: &dir.path().join("none"),
+            codex: &dir.path().join("none"),
+            opencode_db: Some(&db_path),
+        };
+        crate::index::index_all_sources(&mut store, &sources, false, &mut |_, _| {}).unwrap();
+        let typed = store
+            .list_prose_messages("user", None, None, false)
+            .unwrap();
+        assert_eq!(typed[0].text, "do the thing");
     }
 
     #[test]

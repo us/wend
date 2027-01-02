@@ -111,9 +111,51 @@ pub fn is_meta_text(text: &str) -> bool {
         || t.starts_with("[SYSTEM NOTIFICATION")
 }
 
+/// Whether a person typed this text of a user turn. The one rule for a search of
+/// their own words, `wend messages` and semantic search. The caller has already
+/// left out what is not theirs by its shape: a subagent's turn, a compaction
+/// summary, and a message that begins with neither text nor a picture (a tool
+/// result). `is_meta` is the mark on the row.
+pub fn is_typed_text(text: &str, is_meta: bool) -> bool {
+    let t = text.trim();
+    // A message that begins with a paste or a picture is the person's, whatever
+    // follows. Before the mark: old rows carry it on some pastes.
+    if t.starts_with("<pasted_content") {
+        return true;
+    }
+    let words = without_image_marks(t);
+    if words.len() < t.len() {
+        return !words.is_empty();
+    }
+    // A slash command, not a sentence that begins with a path.
+    let command = t
+        .split_whitespace()
+        .next()
+        .and_then(|w| w.strip_prefix('/'))
+        .is_some_and(|name| !name.contains('/'));
+    !(t.is_empty()
+        || is_meta
+        || command
+        || t.starts_with(['<', '['])
+        || is_meta_text(t)
+        || is_injected_text(t))
+}
+
+/// `text` without the `[Image #1]` marks it begins with.
+pub fn without_image_marks(text: &str) -> &str {
+    let mut t = text.trim_start();
+    while let Some(rest) = t.strip_prefix("[Image #") {
+        t = rest
+            .split_once(']')
+            .map_or("", |(_, words)| words.trim_start());
+    }
+    t
+}
+
 /// Harness traffic in the user turn that carries no tag or flag of its own.
 pub fn is_injected_text(t: &str) -> bool {
-    const INJECTED: [&str; 5] = [
+    const INJECTED: [&str; 6] = [
+        "# AGENTS.md instructions",
         "Another Claude session sent a message",
         "Stop hook feedback:",
         "Command running in background",

@@ -14,8 +14,8 @@ their history).
 1. Turn the request into a query and run:
    `wend search "<query>" --json --limit 10`
    — add `--role user` or `--role assistant` to match only one side of the
-   conversation (what the user typed vs. what the model said). Tool output isn't
-   a role — it lives inside user/assistant messages and can't be filtered out.
+   conversation (what the user typed vs. what the model said). `user` leaves out
+   tool results and program text; tool output isn't a role of its own.
    Add `--source claude|codex|opencode` when they mean one specific tool.
 2. Present results as a numbered list (title · project · snippet). Use each
    result's `session_id` for follow-ups. If nothing fits, refine the query.

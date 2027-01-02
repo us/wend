@@ -41,7 +41,7 @@
 use crate::error::Result;
 use crate::model::Block;
 use crate::store::{NewCase, Store, TurnRow};
-use crate::why::is_injected_text;
+use crate::why::{is_typed_text, text_of, without_image_marks, without_paste_tags};
 
 /// Characters of the user's own preceding message kept for thread context.
 const PREV_USER_CHARS: usize = 600;
@@ -90,49 +90,26 @@ fn clean(s: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Is this row the user actually speaking?
-///
-/// Excludes, in order of how often they fooled earlier prototypes: tool results
-/// (they carry `role='user'` but are machine output), system reminders and slash
-/// commands, compaction summaries (system-generated continuations), subagent
-/// turns, and messages that are only a bracketed marker such as
-/// `[Request interrupted by user]` or an `[Image #3]` attachment, all of which
-/// would otherwise be stored as things this user said.
+/// Is this row the user actually speaking? See [`is_typed_text`]: tool results,
+/// program text, compaction summaries and subagent turns are not. The words come
+/// back without the marks of a picture or a paste.
 fn spoken_user_text(row: &TurnRow) -> Option<String> {
     if row.role != "user" || row.is_sidechain || row.is_compact_summary {
         return None;
     }
-    let text = match blocks(&row.content_json).first() {
-        Some(Block::Text { text }) => text.clone(),
-        _ => return None,
-    };
-    let t = text.trim();
-    if t.is_empty() || t.starts_with('<') || t.starts_with('/') {
+    let blocks = blocks(&row.content_json);
+    if !matches!(
+        blocks.first(),
+        Some(Block::Text { .. } | Block::Image { .. })
+    ) {
         return None;
     }
-    // Bracketed-marker-only or image-only messages carry no words of their own.
-    // `starts_with("Image")` without a trailing space on purpose: the harness
-    // emits both `[Image #3]` and `[Image: source: /var/folders/…/Screenshot.png]`,
-    // and matching only the spaced form let the second kind through into a real
-    // library as one of the user's "reactions".
-    let stripped = t.trim_start_matches('[');
-    if stripped.starts_with("Request interrupted") || stripped.starts_with("Image") {
+    let text = text_of(&blocks);
+    if !is_typed_text(&text, row.is_meta) {
         return None;
     }
-    // Harness traffic that arrives *as* a user turn but was never typed by the
-    // user: peer-agent messages, hook output, background-task notices. These do
-    // not start with '<', so the check above misses them — 459 of 8,037 cases in
-    // a real library turned out to be these, i.e. 5.7% of the "reactions" were
-    // one agent talking to another.
-    if is_injected_text(t) {
-        return None;
-    }
-    let cleaned = clean(t);
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(cleaned)
-    }
+    let cleaned = clean(without_image_marks(&without_paste_tags(&text)));
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
 /// The agent's side of one turn: what it said, and what it did.
@@ -614,6 +591,7 @@ mod tests {
             content_json: json.into(),
             is_sidechain: false,
             is_compact_summary: false,
+            is_meta: false,
         }
     }
     fn text(t: &str) -> String {
@@ -817,5 +795,22 @@ mod tests {
             normalise_reaction("bunu yapma"),
             "negation must survive: dedup would otherwise drop the opposite case"
         );
+    }
+
+    #[test]
+    fn a_reaction_with_a_picture_or_a_paste_comes_back_as_its_words() {
+        let picture = row(
+            1,
+            "user",
+            r#"[{"kind":"image","media_type":"image/png","byte_len":1},{"kind":"text","text":"[Image #1] move it left"}]"#,
+        );
+        assert_eq!(spoken_user_text(&picture).as_deref(), Some("move it left"));
+        let mut marked = row(
+            2,
+            "user",
+            r#"[{"kind":"text","text":"written by the program"}]"#,
+        );
+        marked.is_meta = true;
+        assert_eq!(spoken_user_text(&marked), None);
     }
 }
