@@ -11,7 +11,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use wend_core::search::SearchFilters;
-use wend_core::store::{why_subagents, Store};
+use wend_core::store::{why_subagents, LocalText, Store};
 use wend_core::why::{line_hash, order, path_hash, root_hash, subagent_parent, WhyHit, WhyQuery};
 
 use crate::cloud::{self, Client};
@@ -621,6 +621,19 @@ pub(crate) fn request(t: &Traced) -> std::result::Result<Request, Untraced> {
     })
 }
 
+/// The text behind the request's hashes, so without any secret line.
+fn local_text<'a>(req: &Request, t: &'a Traced) -> LocalText<'a> {
+    let hunk = t.text.lines().enumerate().filter(|(i, l)| {
+        t.lines.contains(&(i + 1)) && line_hash(l).is_some_and(|h| req.hashes.contains(&h))
+    });
+    LocalText {
+        path: &t.blame.orig_path,
+        line: &t.blame.line,
+        hunk: hunk.map(|(_, l)| l).collect(),
+        need: req.need,
+    }
+}
+
 /// A hit and where it came from.
 #[derive(Debug, Serialize)]
 pub(crate) struct Found {
@@ -635,6 +648,10 @@ pub(crate) struct Found {
     /// Set when a subagent of the session wrote it.
     #[serde(skip_serializing_if = "Option::is_none")]
     subagent: Option<Subagent>,
+    /// Set when no edit but a shell command holds the line: a guess from its
+    /// text, never confirmed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    likely: bool,
     /// The team's id, for the printed `wend show --team` (names can be
     /// anything; ids are plain).
     #[serde(skip)]
@@ -674,12 +691,24 @@ pub(crate) fn merge(mut all: Vec<Found>, need: usize) -> Vec<Found> {
     // Without the target line, a match in another repository is a common line
     // (`Ok(())`), not a trace of this commit.
     all.retain(|f| f.hit.target || f.hit.qualified);
-    all.sort_by(|a, b| order(&a.hit, &b.hit));
+    // An edit that wrote the line is better evidence than any command.
+    all.sort_by(|a, b| {
+        let command = |f: &Found| f.hit.target && f.likely;
+        b.hit
+            .target
+            .cmp(&a.hit.target)
+            .then(command(a).cmp(&command(b)))
+            .then(order(&a.hit, &b.hit))
+    });
     let mut seen = HashSet::new();
     all.retain(|f| seen.insert(f.hit.session_id.clone()));
     all.truncate(LIMIT);
     for f in &mut all {
-        f.confirmed = confirmed(&f.hit, need);
+        f.confirmed = !f.likely && confirmed(&f.hit, need);
+    }
+    // The writer is known: what commands hold adds nothing.
+    if all.iter().any(|f| f.confirmed) {
+        all.retain(|f| !f.likely);
     }
     all
 }
@@ -693,16 +722,22 @@ struct Answers {
 }
 
 /// What this machine knows: the index, and the subagent transcripts, read now
-/// for `line`, the blamed line's text, and `name`, its file's base name. A
-/// subagent's hit is reported as its parent session's.
-fn ask_local(req: &Request, store: &Store, name: &str, line: &str) -> Result<Vec<Found>> {
-    let folder_in_repo = |dir: &str| sync::fingerprint(dir).is_some_and(|f| req.same_repo(&f));
+/// for the blamed line's own text. A subagent's hit is reported as its parent
+/// session's.
+fn ask_local(req: &Request, store: &Store, text: &LocalText) -> Result<Vec<Found>> {
+    let folder_in_repo = |dir: &str| match sync::fingerprint(dir) {
+        Some(f) => Some(req.same_repo(&f)),
+        None => Path::new(dir).is_dir().then_some(false),
+    };
     let in_repo = |transcript: &str| {
         let project = store.project_path_of(transcript).ok().flatten();
-        project.is_some_and(|p| folder_in_repo(&p))
+        project.is_some_and(|p| folder_in_repo(&p) == Some(true))
     };
     let mut hits = Vec::new();
-    for hit in store.why(&req.query(), &SearchFilters::default(), &in_repo)? {
+    let edits = store.why(&req.query(), &SearchFilters::default(), &in_repo)?;
+    let commands = store.why_commands(text, &req.query(), &folder_in_repo)?;
+    let known = edits.into_iter().map(|h| (h, false));
+    for (hit, likely) in known.chain(commands.into_iter().map(|h| (h, true))) {
         // With `wend index --include-subagents` a subagent is in the index too.
         let transcript = Path::new(&hit.file_path);
         let sub = match subagent_parent(transcript) {
@@ -718,10 +753,10 @@ fn ask_local(req: &Request, store: &Store, name: &str, line: &str) -> Result<Vec
             }
             None => None,
         };
-        hits.push((hit, sub));
+        hits.push((hit, sub, likely));
     }
     let projects = wend_core::config::projects_dir()?;
-    for s in why_subagents(&projects, name, line, &req.query(), &folder_in_repo)? {
+    for s in why_subagents(&projects, text, &req.query(), &folder_in_repo)? {
         let Some(parent) = subagent_parent(&s.transcript) else {
             continue;
         };
@@ -730,11 +765,12 @@ fn ask_local(req: &Request, store: &Store, name: &str, line: &str) -> Result<Vec
             file: s.transcript.to_string_lossy().into_owned(),
             task: s.task,
         };
-        hits.push((s.hit, Some((parent.to_string(), s.start, sub))));
+        hits.push((s.hit, Some((parent.to_string(), s.start, sub)), s.likely));
     }
     let mut found = Vec::new();
-    for (mut hit, sub) in hits {
-        hit.qualified &= not_elsewhere(req, &hit.file);
+    for (mut hit, sub, likely) in hits {
+        // A command may name its file relative to a folder that was already asked about.
+        hit.qualified &= likely || not_elsewhere(req, &hit.file);
         let sub = match sub {
             Some((parent, start, sub)) => {
                 store.to_parent(&mut hit, &parent, start)?;
@@ -749,6 +785,7 @@ fn ask_local(req: &Request, store: &Store, name: &str, line: &str) -> Result<Vec
             team: None,
             team_id: None,
             subagent: sub,
+            likely,
             confirmed: false,
         });
     }
@@ -785,14 +822,14 @@ fn not_elsewhere(req: &Request, file: &str) -> bool {
 }
 
 /// Ask every source in scope: this machine; logged in and not `--local`, the
-/// own cloud and each team (only `team` when given). `name` and `line` are for
-/// this machine alone: only `req` is sent.
-fn ask(req: &Request, name: &str, line: &str, team: Option<&str>, local: bool) -> Result<Answers> {
+/// own cloud and each team (only `team` when given). `text` is for this machine
+/// alone: only `req` is sent.
+fn ask(req: &Request, text: &LocalText, team: Option<&str>, local: bool) -> Result<Answers> {
     let mut all = Vec::new();
     let cloud = !local && cloud::logged_in();
     if team.is_none() {
         match crate::fresh::open() {
-            Ok(store) => all = ask_local(req, &store, name, line)?,
+            Ok(store) => all = ask_local(req, &store, text)?,
             Err(e) if !cloud => return Err(e),
             Err(_) => {}
         }
@@ -832,6 +869,7 @@ fn ask_cloud(req: &Request, team: Option<&str>, a: &mut Answers) -> Result<()> {
                 team: None,
                 team_id: None,
                 subagent: None,
+                likely: false,
                 confirmed: false,
             })),
             Err(e) => a.warnings.push(format!("your cloud not searched: {e:#}")),
@@ -853,6 +891,7 @@ fn ask_cloud(req: &Request, team: Option<&str>, a: &mut Answers) -> Result<()> {
                 }),
                 team_id: Some(id.clone()),
                 subagent: None,
+                likely: false,
                 confirmed: false,
             })),
             Err(e) => a.warnings.push(format!("team {name} not searched: {e:#}")),
@@ -876,8 +915,7 @@ pub fn run(target: &str, team: Option<String>, local: bool, json: bool) -> Resul
     let t = trace(&here, &file, line)?;
     let (hits, me, warnings, untraced) = match request(&t) {
         Ok(req) => {
-            let name = t.blame.orig_path.rsplit('/').next().unwrap_or_default();
-            let a = ask(&req, name, &t.blame.line, team.as_deref(), local)?;
+            let a = ask(&req, &local_text(&req, &t), team.as_deref(), local)?;
             (merge(a.found, req.need), a.me, a.warnings, None)
         }
         Err(u) => (Vec::new(), None, Vec::new(), Some(u)),
@@ -990,15 +1028,16 @@ fn report_text(
     };
     let mut out = Vec::new();
     let rest: Vec<&Found>;
-    if best.confirmed {
+    if best.confirmed || best.likely {
         let h = &best.hit;
         out.push(
             format!(
-                "written {} session {} ({}, {})  [{}|{}] {}",
-                if best.subagent.is_some() {
-                    "by a subagent of"
-                } else {
-                    "in"
+                "{} session {} ({}, {})  [{}|{}] {}",
+                match (best.likely, best.subagent.is_some()) {
+                    (false, false) => "written in",
+                    (false, true) => "written by a subagent of",
+                    (true, false) => "likely written by a command in",
+                    (true, true) => "likely written by a command of a subagent of",
                 },
                 h.session_id,
                 who(best, me),
@@ -1021,12 +1060,23 @@ fn report_text(
                 Some(_) => "subagent",
                 None => "agent",
             };
+            let what = if best.likely { "command" } else { "edit" };
             out.push(format!(
-                "  {writer}, before the edit: {}",
+                "  {writer}, before the {what}: {}",
                 one_line(&h.before, 600)
             ));
         }
-        out.push(format!("  edited: {}", h.file));
+        let named = if best.likely {
+            "the command names"
+        } else {
+            "edited"
+        };
+        let unsure = if best.likely && !h.qualified {
+            " (maybe in another repository)"
+        } else {
+            ""
+        };
+        out.push(format!("  {named}: {}{unsure}", h.file));
         out.push(format!("  read it: {}", show_cmd(best)));
         rest = hits[1..].iter().take(2).collect();
         if !rest.is_empty() {
@@ -1053,7 +1103,9 @@ fn report_text(
             f.hit.source,
             f.hit.project,
             f.hit.title,
-            if f.confirmed {
+            if f.likely {
+                "a command there likely wrote this line"
+            } else if f.confirmed {
                 "also wrote this line"
             } else if f.hit.target {
                 "also wrote this line, not confirmed for this repository or commit"
@@ -1376,6 +1428,7 @@ mod tests {
             team: member.map(|_| "core".to_string()),
             team_id: None,
             subagent: None,
+            likely: false,
             confirmed: false,
         }
     }

@@ -7,7 +7,9 @@
 mod keep;
 pub mod schema;
 mod why;
+mod why_shell;
 pub use why::{why_subagents, SubagentHit};
+pub use why_shell::{FolderInRepo, LocalText};
 
 use crate::error::Result;
 use crate::index::AssembledSession;

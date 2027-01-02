@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension};
 
+use super::why_shell::{command_hit, result_of, Call, FolderInRepo, LocalText};
 use super::{schema, SearchFilters, Store, PARSER_VERSION};
 use crate::error::Result;
 use crate::model::{Block, MessageRecord, Routed};
@@ -38,7 +39,7 @@ pub(super) fn insert_spans(c: &Connection, session_fk: i64, spans: &[Span]) -> R
     Ok(())
 }
 
-fn blocks(content_json: &str) -> Vec<Block> {
+pub(super) fn blocks(content_json: &str) -> Vec<Block> {
     serde_json::from_str(content_json).unwrap_or_default()
 }
 
@@ -318,7 +319,7 @@ impl Store {
     /// The nearest real user message before the edit (and the previous
     /// substantive one when it is a short go-ahead or was typed mid-turn), and the last assistant
     /// text between it and the edit.
-    fn fill_passage(&self, session_fk: i64, h: &mut WhyHit) -> Result<()> {
+    pub(super) fn fill_passage(&self, session_fk: i64, h: &mut WhyHit) -> Result<()> {
         let mut stmt = self.conn.prepare(
             "SELECT line_no, COALESCE(role,''), COALESCE(content_json,'[]'), is_meta,
                     COALESCE(is_compact_summary,0), COALESCE(subtype,'')
@@ -471,84 +472,150 @@ pub struct SubagentHit {
     pub start: Option<i64>,
     /// The prompt it was given, cut short.
     pub task: Option<String>,
+    /// A shell command holds the line; there is no edit that wrote it.
+    pub likely: bool,
 }
 
-/// The subagents under `projects_dir` that wrote `line`, the blamed line
-/// itself, into a file called `name`. Subagent transcripts are not indexed, so
-/// they are read now: only those where one record holds an `Edit` or `Write`
-/// call, the name and the line are parsed, the [`MAX_SUBAGENTS`] nearest to
-/// the commit. `line` stays on this machine: it is not part of `q`.
-/// `folder_in_repo` is asked about the folder a subagent ran in.
+/// The subagents under `projects_dir` that wrote `text.line`. Subagent
+/// transcripts are not indexed, so they are read now: only those where one
+/// record holds an `Edit`, `Write` or `Bash` call, the file's name and the line
+/// are parsed, the [`MAX_SUBAGENTS`] nearest to the commit for edits and as
+/// many for commands. `folder_in_repo` is asked about the folder a subagent
+/// ran in.
 pub fn why_subagents(
     projects_dir: &Path,
-    name: &str,
-    line: &str,
+    text: &LocalText,
     q: &WhyQuery,
-    folder_in_repo: &(dyn Fn(&str) -> bool + Sync),
+    folder_in_repo: &FolderInRepo,
 ) -> Result<Vec<SubagentHit>> {
     // A project folder linked a second time lists its files twice.
     let mut seen = HashSet::new();
     let mut files = crate::index::discover_subagents(projects_dir)?.0;
     files.retain(|f| seen.insert(std::fs::canonicalize(f).unwrap_or_else(|_| f.clone())));
-    // As both stand inside a JSON string.
-    let escaped = |s: &str| {
-        let quoted = serde_json::Value::from(s).to_string();
-        quoted[1..quoted.len() - 1].to_string()
-    };
-    let (name, line) = (escaped(name), escaped(line.trim()));
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(4)
         .build()
         .map_err(|e| crate::Error::InvalidData(e.to_string()))?;
     Ok(pool.install(|| {
-        let mut holding: Vec<(u64, PathBuf)> = files
+        let found: Vec<(PathBuf, Holding)> = files
             .into_par_iter()
             .filter_map(|f| {
-                let at = written_at(&f, &name, &line)?;
-                let away = q.commit_time.map_or_else(
-                    // No commit yet: the newest first.
-                    || u64::MAX - at.max(0) as u64,
-                    |c| at.abs_diff(c),
-                );
-                Some((away, f))
+                let holding = holding(&f, text, q, folder_in_repo)?;
+                Some((f, holding))
             })
             .collect();
-        holding.sort();
-        holding.truncate(MAX_SUBAGENTS);
-        holding
-            .into_par_iter()
-            .filter_map(|(_, f)| transcript_hit(f, q, folder_in_repo))
+        let nearest = |at: fn(&Holding) -> Option<i64>| {
+            let mut near: Vec<(u64, &PathBuf)> = found
+                .iter()
+                .filter_map(|(f, h)| {
+                    let at = at(h)?;
+                    let away = q.commit_time.map_or_else(
+                        // No commit yet: the newest first.
+                        || u64::MAX - at.max(0) as u64,
+                        |c| at.abs_diff(c),
+                    );
+                    Some((away, f))
+                })
+                .collect();
+            near.sort();
+            near.truncate(MAX_SUBAGENTS);
+            near.into_iter().map(|(_, f)| f).collect::<HashSet<_>>()
+        };
+        let (edits, commands) = (nearest(|h| h.edit), nearest(|h| h.command));
+        found
+            .par_iter()
+            .filter(|(f, _)| edits.contains(f) || commands.contains(f))
+            .flat_map_iter(|(f, _)| {
+                let by = (edits.contains(f), commands.contains(f));
+                transcript_hits(f, by, text, q, folder_in_repo).unwrap_or_default()
+            })
             .collect()
     }))
 }
 
-/// The time of the first record of `path` that is an `Edit` or `Write` call
-/// holding `name` and `line`.
-fn written_at(path: &Path, name: &str, line: &str) -> Option<i64> {
-    let bytes = std::fs::read(path).ok()?;
-    let text = String::from_utf8_lossy(&bytes);
-    // Most files never mention the line: one scan over the whole rules them out.
-    if !text.contains(line) {
-        return None;
-    }
-    text.lines()
-        .filter(|l| {
-            l.contains(line)
-                && l.contains(name)
-                && (l.contains(r#""name":"Edit""#) || l.contains(r#""name":"Write""#))
-        })
-        .find_map(|l| {
-            let v = crate::parser::json_line(l).ok()?;
-            Some(routing::ts_ms(&v).unwrap_or(0))
-        })
+/// When a transcript's first edit, and its last command in time, that hold the
+/// line ran.
+struct Holding {
+    edit: Option<i64>,
+    command: Option<i64>,
 }
 
-fn transcript_hit(
-    path: PathBuf,
+fn holding(
+    path: &Path,
+    text: &LocalText,
     q: &WhyQuery,
-    folder_in_repo: &(dyn Fn(&str) -> bool + Sync),
-) -> Option<SubagentHit> {
-    let messages: Vec<MessageRecord> = crate::parser::parse_file(&path)
+    folder_in_repo: &FolderInRepo,
+) -> Option<Holding> {
+    // As both stand inside a JSON string.
+    let escaped = |s: &str| {
+        let quoted = serde_json::Value::from(s).to_string();
+        quoted[1..quoted.len() - 1].to_string()
+    };
+    let (name, line) = (escaped(text.name()), escaped(text.line.trim()));
+    // The longest part no script has to escape.
+    let plain = text
+        .line
+        .trim()
+        .split(|c: char| c.is_control() || "\"'`\\".contains(c))
+        .max_by_key(|part| part.len())?;
+    let bytes = std::fs::read(path).ok()?;
+    let all = String::from_utf8_lossy(&bytes);
+    // Most files never mention the line: one scan over the whole rules them out.
+    if !all.contains(plain) {
+        return None;
+    }
+    let mut found = Holding {
+        edit: None,
+        command: None,
+    };
+    for l in all
+        .lines()
+        .filter(|l| l.contains(plain) && l.contains(&name))
+    {
+        let edit = found.edit.is_none()
+            && (l.contains(r#""name":"Edit""#) || l.contains(r#""name":"Write""#))
+            && l.contains(&line);
+        if !edit && !l.contains(r#""name":"Bash""#) {
+            continue;
+        }
+        let Ok(v) = crate::parser::json_line(l) else {
+            continue;
+        };
+        if edit {
+            found.edit = Some(routing::ts_ms(&v).unwrap_or(0));
+        }
+        if let Routed::Message(m) = routing::route(&v, 0) {
+            let wrote = m
+                .blocks
+                .iter()
+                .any(|b| command_hit(b, &call(&m), text, q, folder_in_repo).is_some());
+            if wrote {
+                found.command = found.command.max(m.ts);
+            }
+        }
+    }
+    (found.edit.is_some() || found.command.is_some()).then_some(found)
+}
+
+fn call(m: &MessageRecord) -> Call<'_> {
+    Call {
+        line_no: m.line_no as i64,
+        ts: m.ts,
+        cwd: m.cwd.as_deref(),
+        project: None,
+    }
+}
+
+/// The best edit of a transcript and its last command in time that wrote the
+/// line, as far as `by` (edits, commands) asks for them.
+fn transcript_hits(
+    path: &Path,
+    by: (bool, bool),
+    text: &LocalText,
+    q: &WhyQuery,
+    folder_in_repo: &FolderInRepo,
+) -> Option<Vec<SubagentHit>> {
+    let messages: Vec<MessageRecord> = crate::parser::parse_file(path)
         .ok()?
         .records
         .into_iter()
@@ -557,6 +624,57 @@ fn transcript_hit(
             _ => None,
         })
         .collect();
+    let id = path.file_stem()?.to_string_lossy().into_owned();
+    let start = messages.iter().find_map(|m| m.ts);
+    let task: Option<String> = messages
+        .iter()
+        .filter(|m| m.role.as_deref() == Some("user") && !m.is_meta)
+        .map(|m| text_of(&m.blocks))
+        .find(|t| !t.is_empty())
+        .map(|t| t.chars().take(TASK_CHARS).collect());
+    let edit =
+        by.0.then(|| edit_hit(path, &id, &messages, q, folder_in_repo));
+    let command = by.1.then(|| {
+        let (mut hit, _) = messages.iter().rev().find_map(|m| {
+            let (hit, call_id) = m
+                .blocks
+                .iter()
+                .find_map(|b| command_hit(b, &call(m), text, q, folder_in_repo))?;
+            let ok = messages
+                .iter()
+                .flat_map(|m| &m.blocks)
+                .find_map(|b| result_of(b, &call_id));
+            (ok == Some(true)).then_some((hit, call_id))
+        })?;
+        hit.session_id = id.clone();
+        hit.file_path = path.to_string_lossy().into_owned();
+        Some(hit)
+    });
+    let hits = [(edit.flatten(), false), (command.flatten(), true)];
+    Some(
+        hits.into_iter()
+            .filter_map(|(hit, likely)| {
+                let mut hit = hit?;
+                passage_before(&messages, &mut hit);
+                Some(SubagentHit {
+                    hit,
+                    transcript: path.to_path_buf(),
+                    start,
+                    task: task.clone(),
+                    likely,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn edit_hit(
+    path: &Path,
+    id: &str,
+    messages: &[MessageRecord],
+    q: &WhyQuery,
+    folder_in_repo: &FolderInRepo,
+) -> Option<WhyHit> {
     let ts_of: HashMap<i64, i64> = messages
         .iter()
         .filter_map(|m| Some((m.line_no as i64, m.ts?)))
@@ -583,7 +701,7 @@ fn transcript_hit(
     let cwd = messages.iter().find_map(|m| m.cwd.clone());
     let candidate = Candidate {
         session_fk: 0,
-        session_id: path.file_stem()?.to_string_lossy().into_owned(),
+        session_id: id.to_string(),
         source: "claude".into(),
         title: String::new(),
         project: cwd
@@ -596,9 +714,13 @@ fn transcript_hit(
         last_ts: messages.iter().filter_map(|m| m.ts).max(),
         edits,
     };
-    let (_, mut hit) = best_edit(candidate, q, &|_| {
-        cwd.as_deref().is_some_and(folder_in_repo)
+    let (_, hit) = best_edit(candidate, q, &|_| {
+        cwd.as_deref().and_then(folder_in_repo) == Some(true)
     })?;
+    Some(hit)
+}
+
+fn passage_before(messages: &[MessageRecord], hit: &mut WhyHit) {
     let mut passage = Passage::default();
     for m in messages.iter().rev() {
         if m.line_no as i64 > hit.line_no {
@@ -612,23 +734,11 @@ fn transcript_hit(
             compact: m.is_compact_summary,
             queued: false,
         };
-        if passage.take(&mut hit, row) {
+        if passage.take(hit, row) {
             break;
         }
     }
-    passage.finish(&mut hit);
-    let task = messages
-        .iter()
-        .filter(|m| m.role.as_deref() == Some("user") && !m.is_meta)
-        .map(|m| text_of(&m.blocks))
-        .find(|t| !t.is_empty())
-        .map(|t| t.chars().take(TASK_CHARS).collect());
-    Some(SubagentHit {
-        hit,
-        transcript: path,
-        start: messages.iter().find_map(|m| m.ts),
-        task,
-    })
+    passage.finish(hit);
 }
 
 /// Call `f` with the number (the parser's own: 1-based physical lines) and the

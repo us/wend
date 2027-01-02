@@ -784,3 +784,189 @@ fn an_uploaded_subagent_is_confirmed_after_its_worktree_is_gone() {
     let v = ask();
     assert!(!credited(&v), "{v}");
 }
+
+/// A session in `cwd` that ran `command` at 09:01:00; `ok` is how it ended.
+fn shell(path: &Path, cwd: &Path, command: &str, ok: bool) {
+    let c = cwd.to_string_lossy();
+    write_lines(
+        path,
+        &[
+            user(cwd, "09:00:10", "Give the client a retry budget"),
+            serde_json::json!({"type":"assistant","uuid":"a1","sessionId":PARENT,"cwd":c,
+                "timestamp":"2026-11-01T09:01:00.000Z",
+                "message":{"role":"assistant","content":[
+                    {"type":"text","text":"Seven retries keeps us under the limit."},
+                    {"type":"tool_use","id":"t1","name":"Bash","input":{"command":command}}]}}),
+            serde_json::json!({"type":"user","uuid":"u2","sessionId":PARENT,"cwd":c,
+                "timestamp":"2026-11-01T09:01:01.000Z",
+                "message":{"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"t1","content":"","is_error":!ok}]}}),
+        ],
+    );
+}
+
+const SHELL_CONTENT: &str = "pub fn retry_budget() -> u32 {\n    say(\"it's seven\", 7)\n}\n";
+
+/// What `wend why` answers for `retry.rs`'s second line when a main session
+/// ran `command` in the repository.
+fn after_command(command: &str, ok: bool) -> serde_json::Value {
+    let (_tmp, home, repo) = bare(SHELL_CONTENT);
+    let path = home.join(format!("projects/-x/{PARENT}.jsonl"));
+    shell(&path, &repo, command, ok);
+    why(&home, &repo, "retry.rs:2")
+}
+
+fn is_likely(v: &serde_json::Value) {
+    let hit = only_hit(v);
+    assert_eq!(hit["session_id"], PARENT, "{v}");
+    assert_eq!(hit["likely"], true, "{v}");
+    assert_eq!(hit["qualified"], true, "{v}");
+    assert_eq!(hit["confirmed"], false, "a command is never proof: {v}");
+}
+
+fn heredoc() -> String {
+    format!("cat > retry.rs <<'EOF'\n{SHELL_CONTENT}EOF")
+}
+
+#[test]
+fn a_line_a_heredoc_wrote_is_likely_that_sessions() {
+    let (_tmp, home, repo) = bare(SHELL_CONTENT);
+    let path = home.join(format!("projects/-x/{PARENT}.jsonl"));
+    shell(&path, &repo, &heredoc(), true);
+    let v = why(&home, &repo, "retry.rs:2");
+    is_likely(&v);
+    assert_eq!(only_hit(&v)["ask"], "Give the client a retry budget");
+    let out = wend(&home, &repo, &["why", "retry.rs:2"], false);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.starts_with(&format!("likely written by a command in session {PARENT}")),
+        "{text}"
+    );
+    assert!(text.contains("agent, before the command: Seven"), "{text}");
+    assert!(!text.contains("written in"), "{text}");
+    // The index has the whole command, so the transcript may be gone.
+    std::fs::remove_file(&path).unwrap();
+    is_likely(&why(&home, &repo, "retry.rs:2"));
+}
+
+#[test]
+fn a_line_in_an_escaped_script_is_likely_that_sessions() {
+    is_likely(&after_command(
+        "python3 - <<'E'\np='retry.rs'; s=open(p).read()\ns=s.replace('old', 'pub fn retry_budget() -> u32 {\\n    say(\"it\\'s seven\", 7)\\n')\nopen(p,'w').write(s)\nE",
+        true,
+    ));
+}
+
+#[test]
+fn a_line_a_subagents_command_wrote_is_likely_its_parents() {
+    let (_tmp, home, repo) = bare(SHELL_CONTENT);
+    parent(&home, &repo);
+    let path = home.join(format!("projects/-x/{PARENT}/subagents/agent-a1.jsonl"));
+    shell(&path, &repo, &heredoc(), true);
+    let v = why(&home, &repo, "retry.rs:2");
+    is_likely(&v);
+    assert_eq!(only_hit(&v)["subagent"]["id"], "agent-a1", "{v}");
+    let out = wend(&home, &repo, &["why", "retry.rs:2"], false);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.starts_with(&format!(
+            "likely written by a command of a subagent of session {PARENT}"
+        )),
+        "{text}"
+    );
+    // The same file, when its command failed.
+    shell(&path, &repo, &heredoc(), false);
+    let v = why(&home, &repo, "retry.rs:2");
+    assert_eq!(v["hits"], serde_json::json!([]), "{v}");
+}
+
+#[test]
+fn a_command_that_failed_or_only_read_wrote_nothing() {
+    let quoted = SHELL_CONTENT.replace('\'', "'\\''");
+    for (command, ok) in [
+        (heredoc(), false),
+        (format!("grep -n '{quoted}' retry.rs"), true),
+        (format!("grep -n '{quoted}' retry.rs > $OUT"), true),
+        (
+            format!("git commit -qF - retry.rs <<'EOF'\nwrite it\n{SHELL_CONTENT}EOF"),
+            true,
+        ),
+        (
+            format!("cat > notes.md <<'EOF'\nretry.rs writes\n{SHELL_CONTENT}EOF"),
+            true,
+        ),
+        // Only one line of the two.
+        (
+            "echo '    say(\"it'\\''s seven\", 7)' >> retry.rs".into(),
+            true,
+        ),
+    ] {
+        let v = after_command(&command, ok);
+        assert_eq!(v["hits"], serde_json::json!([]), "{command}\n{v}");
+    }
+}
+
+#[test]
+fn a_command_in_another_repository_wrote_nothing_here() {
+    let (_tmp, home, repo) = bare(SHELL_CONTENT);
+    let other = repo.parent().unwrap().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q"]);
+    commit(&other, "a.txt", "a\n");
+    let path = home.join(format!("projects/-x/{PARENT}.jsonl"));
+    for cd in [other.to_string_lossy().into_owned(), "../other".into()] {
+        shell(&path, &repo, &format!("cd '{cd}' && {}", heredoc()), true);
+        // Read anew: the file keeps its name.
+        std::fs::remove_file(home.join("index.db")).ok();
+        let v = why(&home, &repo, "retry.rs:2");
+        assert_eq!(v["hits"], serde_json::json!([]), "{cd}: {v}");
+    }
+    // A `cd` into the repository is what counts, not where the session ran.
+    let back = format!("cd '{}' && {}", repo.to_string_lossy(), heredoc());
+    shell(&path, &other, &back, true);
+    std::fs::remove_file(home.join("index.db")).ok();
+    is_likely(&why(&home, &repo, "retry.rs:2"));
+}
+
+#[test]
+fn an_edit_ranks_above_a_command() {
+    let (_tmp, home, repo) = bare(SHELL_CONTENT);
+    let path = home.join(format!("projects/-x/{PARENT}.jsonl"));
+    shell(&path, &repo, &heredoc(), true);
+    // An edit that cannot be confirmed: its folder is gone.
+    let gone = repo.parent().unwrap().join("gone");
+    transcript_in(&home, SESSION, &gone, &gone.join("retry.rs"), SHELL_CONTENT);
+    let v = why(&home, &repo, "retry.rs:2");
+    assert_eq!(v["hits"][0]["session_id"], SESSION, "{v}");
+    assert!(v["hits"][0].get("likely").is_none(), "{v}");
+    assert_eq!(v["hits"][1]["likely"], true, "{v}");
+    assert!(!credited(&v), "{v}");
+    // A confirmed one leaves no room for a guess.
+    transcript(&home, SESSION, &repo.join("retry.rs"), SHELL_CONTENT);
+    std::fs::remove_file(home.join("index.db")).unwrap();
+    let v = why(&home, &repo, "retry.rs:2");
+    assert_eq!(only_hit(&v)["session_id"], SESSION, "{v}");
+    assert_eq!(only_hit(&v)["confirmed"], true, "{v}");
+}
+
+#[test]
+fn a_command_s_text_is_not_sent() {
+    let (_tmp, home, repo) = bare(SHELL_CONTENT);
+    let path = home.join(format!("projects/-x/{PARENT}.jsonl"));
+    shell(&path, &repo, &heredoc(), true);
+    assert!(wend(&home, &repo, &["index"], false).status.success());
+    let (server, bodies) = recording_server_with("agent-a1");
+    let args = ["why", "retry.rs:2", "--json"];
+    let out = wend_at(&home, &repo, &args, Some(&server));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let hits = v["hits"].as_array().unwrap();
+    assert!(
+        hits.iter()
+            .all(|h| h["session_id"] != PARENT || h["likely"] == true),
+        "{v}"
+    );
+    let sent = bodies.lock().unwrap()[0].clone();
+    for private in ["retry_budget", "seven", "retry.rs", "likely"] {
+        assert!(!sent.contains(private), "{sent}");
+    }
+}
