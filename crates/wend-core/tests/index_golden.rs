@@ -1588,3 +1588,129 @@ fn the_tail_is_by_the_time_of_the_message() {
     assert_eq!(tail(1), ["typed just now"]);
     assert_eq!(tail(2), ["opened later", "typed just now"]);
 }
+
+/// Tool results and program text are stored in the user turn too. One rule says
+/// what the person typed, for a search of their words, the dump and the chunks.
+#[test]
+fn the_users_side_is_only_what_the_person_typed() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("-w-p");
+    std::fs::create_dir_all(&project).unwrap();
+    let user = |content: serde_json::Value, flag: &str| {
+        let mut v = json!({"type":"user","cwd":"/w/p","timestamp":"2026-12-01T10:00:00Z",
+            "message":{"role":"user","content":content}});
+        v[flag] = true.into();
+        v
+    };
+    let typed = |content: serde_json::Value| user(content, "-");
+    let image =
+        json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}});
+    let text = |t: &str| json!({"type":"text","text":t});
+    let lines = [
+        typed(json!("plain alpha")),
+        typed(json!([text("[Image #1] bravo"), image])),
+        typed(json!([image, text("charlie")])),
+        typed(json!(
+            "<pasted_content id=\"1\">\n[log] delta\n</pasted_content id=\"1\">"
+        )),
+        typed(json!("/srv/app/echo is broken")),
+        json!({"type":"attachment","cwd":"/w/p","attachment":{"type":"queued_command",
+            "commandMode":"prompt","origin":{"kind":"human"},"prompt":"foxtrot"}}),
+        typed(json!([{"type":"tool_result","tool_use_id":"t1","content":"zulu"}])),
+        user(
+            json!([text("Base directory for this skill: /s\nzulu")]),
+            "isMeta",
+        ),
+        user(json!("A summary: zulu"), "isCompactSummary"),
+        typed(json!("Stop hook feedback:\nzulu")),
+        user(json!("the prompt of a subagent: zulu"), "isSidechain"),
+        typed(json!("[Request interrupted by user] zulu")),
+        typed(json!("/clear zulu")),
+        typed(json!("<task-notification>zulu</task-notification>")),
+    ];
+    let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(project.join("s1.jsonl"), body).unwrap();
+    let mut store = Store::open_in_memory().unwrap();
+    index_all(&mut store, dir.path(), false).unwrap();
+
+    let found = |word: &str, role: Option<&str>| {
+        let filters = SearchFilters {
+            role: role.map(String::from),
+            ..Default::default()
+        };
+        !search(&store, word, 5, &filters, now_ms())
+            .unwrap()
+            .is_empty()
+    };
+    let live = |word: &str, role: Option<&str>| {
+        let filters = SearchFilters {
+            role: role.map(String::from),
+            ..Default::default()
+        };
+        let none = dir.path().join("none");
+        let sources = Sources {
+            claude: dir.path(),
+            codex: &none,
+            opencode_db: None,
+        };
+        !wend_core::live::search_live(&sources, word, 5, &filters)
+            .unwrap()
+            .is_empty()
+    };
+    let words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"];
+    for word in words {
+        assert!(found(word, Some("user")), "{word}");
+        assert!(live(word, Some("user")), "live {word}");
+    }
+    assert!(found("zulu", None) && live("zulu", None));
+    assert!(!found("zulu", Some("user")));
+    assert!(!live("zulu", Some("user")));
+
+    let dump: Vec<String> = store
+        .list_prose_messages("user", None, None, false)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    assert_eq!(dump.len(), words.len(), "{dump:?}");
+    let pk = store.sessions_without_chunks("prose").unwrap()[0];
+    assert_eq!(store.semantic_messages(pk).unwrap(), dump);
+    let rows = store.session_turn_rows(pk).unwrap();
+    assert_eq!(rows.iter().filter(|r| r.is_meta).count(), 2);
+}
+
+/// The other sources store a typed message the same way, so the filter finds it.
+#[test]
+fn a_typed_codex_message_is_found_as_the_users() {
+    let dir = tempfile::tempdir().unwrap();
+    let day = dir.path().join("2026/12/01");
+    std::fs::create_dir_all(&day).unwrap();
+    let say = |text: &str| {
+        serde_json::json!({"type":"event_msg","timestamp":"2026-12-01T10:00:00Z",
+            "payload":{"type":"item_completed","item":{"type":"UserMessage","id":text,
+            "content":[{"type":"text","text":text}]}}})
+    };
+    let meta =
+        serde_json::json!({"type":"session_meta","payload":{"session_id":"c1","cwd":"/w/p"}});
+    let body = format!(
+        "{meta}\n{}\n{}\n",
+        say("alpha from codex"),
+        say("# AGENTS.md instructions for /w/p\nzulu")
+    );
+    std::fs::write(day.join("rollout-2026-12-01T10-00-00-c1.jsonl"), body).unwrap();
+    let mut store = Store::open_in_memory().unwrap();
+    index_codex(&mut store, dir.path(), false).unwrap();
+
+    let found = |word: &str| {
+        let filters = SearchFilters {
+            role: Some("user".into()),
+            ..Default::default()
+        };
+        !search(&store, word, 5, &filters, now_ms())
+            .unwrap()
+            .is_empty()
+    };
+    assert!(found("alpha"));
+    assert!(!found("zulu"));
+}

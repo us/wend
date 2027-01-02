@@ -13,10 +13,11 @@ use crate::index::{
     assemble, assemble_codex, discover_codex, discover_top_level, opencode, AssembledSession,
     Sources,
 };
-use crate::model::MessageRecord;
+use crate::model::{Block, MessageRecord};
 use crate::parser::codex::parse_codex_file;
 use crate::parser::parse_file;
 use crate::store::{FileStat, SearchFilters};
+use crate::why::is_typed_text;
 use serde::Serialize;
 
 /// One session that matched, with the most recent matching message as context.
@@ -49,6 +50,17 @@ pub fn live_terms(query: &str) -> Vec<String> {
     query.split_whitespace().map(|t| t.to_lowercase()).collect()
 }
 
+/// The indexed path's `TYPED`, on a parsed record.
+fn typed(m: &MessageRecord) -> bool {
+    !m.is_sidechain
+        && !m.is_compact_summary
+        && matches!(
+            m.blocks.first(),
+            Some(Block::Text { .. } | Block::Image { .. })
+        )
+        && is_typed_text(&m.fts_text, m.is_meta)
+}
+
 /// The last message in `messages` that passes the role filter and matches all
 /// terms, or `None`. Last match wins: it is the most recent context.
 fn last_match<'a>(
@@ -63,6 +75,7 @@ fn last_match<'a>(
             matches!(m.role.as_deref(), Some("user") | Some("assistant")) && !m.fts_text.is_empty()
         })
         .filter(|m| role.is_none_or(|r| m.role.as_deref() == Some(r)))
+        .filter(|m| role != Some("user") || typed(m))
         .find(|m| match_terms(&m.fts_text, terms))
 }
 

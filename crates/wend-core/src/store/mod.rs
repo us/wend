@@ -12,7 +12,7 @@ pub use why::{why_subagents, SubagentHit};
 use crate::error::Result;
 use crate::index::AssembledSession;
 use crate::search::now_ms;
-use crate::why::{is_injected_text, is_meta_text};
+use crate::why::{is_injected_text, is_meta_text, is_typed_text};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 
@@ -184,6 +184,7 @@ pub struct TurnRow {
     pub content_json: String,
     pub is_sidechain: bool,
     pub is_compact_summary: bool,
+    pub is_meta: bool,
 }
 
 /// A worktree-state record linking a session to its origin repo.
@@ -265,6 +266,17 @@ impl Store {
     }
 
     fn init(conn: &Connection) -> Result<()> {
+        use rusqlite::functions::FunctionFlags;
+        // [`is_typed_text`] for [`TYPED`]: a query filters before its LIMIT.
+        conn.create_scalar_function(
+            "wend_typed",
+            2,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                let text = ctx.get_raw(0).as_str().unwrap_or("");
+                Ok(is_typed_text(text, ctx.get::<bool>(1)?))
+            },
+        )?;
         // First: the steps below wait for another wend too.
         conn.busy_timeout(std::time::Duration::from_millis(5000))?;
         use_wal(conn)?;
@@ -612,16 +624,14 @@ impl Store {
     }
 
     /// Ordered text of the user's OWN prompts for a session (assistant/tool/log/
-    /// boilerplate excluded): the input to chunking. What you asked defines the
-    /// topic and keeps the embed corpus small and fast.
+    /// boilerplate excluded, see [`is_typed_text`]): the input to chunking. What
+    /// you asked defines the topic and keeps the embed corpus small and fast.
     pub fn semantic_messages(&self, session_pk: i64) -> Result<Vec<String>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT text_for_fts FROM messages
-             WHERE session_fk=?1 AND text_for_fts<>''
-               AND type='user' AND content_json LIKE '[{\"kind\":\"text\"%'
-               AND text_for_fts NOT LIKE '<%' AND text_for_fts NOT LIKE '/%'
-             ORDER BY line_no",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT m.text_for_fts FROM messages m
+             WHERE m.session_fk=?1 AND m.role='user' AND {TYPED}
+             ORDER BY m.line_no",
+        ))?;
         let rows = stmt.query_map(params![session_pk], |r| r.get(0))?;
         let mut out = Vec::new();
         for row in rows {
@@ -631,14 +641,11 @@ impl Store {
     }
 
     /// Dump typed prose messages for one `role` across ALL sessions, in flow
-    /// order (session by first activity, then line order). Same "real prompt"
-    /// filter as [`Self::semantic_messages`], plus: no subagent turns
-    /// (`is_sidechain`), no bracketed system/attachment markers (`[request
-    /// interrupted…]`, `[image: …]`), and nothing the program wrote into the
-    /// user turn (skill bodies, compaction summaries, hook output, messages of
-    /// other agents). First block is text, no tool results /
-    /// system reminders (`<…>`) / slash commands (`/…`). `limit` caps the total;
-    /// `None` dumps everything. `source` restricts to one agent product.
+    /// order (session by first activity, then line order). For the user, what
+    /// they typed (see [`is_typed_text`]). For another role: no subagent turns
+    /// (`is_sidechain`), a first block of text, and no text that begins like a
+    /// marker, a tag or a slash command. `limit` caps the total; `None` dumps
+    /// everything. `source` restricts to one agent product.
     /// `tail` returns the `limit` newest messages by their own time, whatever
     /// session they are in, oldest of them first; requires `limit` to mean anything.
     pub fn list_prose_messages(
@@ -654,25 +661,24 @@ impl Store {
         } else {
             "ORDER BY s.first_ts, s.id, m.line_no"
         };
+        let prose = if role == "user" {
+            TYPED
+        } else {
+            "m.text_for_fts <> '' AND m.is_sidechain = 0
+               AND m.content_json LIKE '[{\"kind\":\"text\"%'
+               AND m.text_for_fts NOT LIKE '<%' AND m.text_for_fts NOT LIKE '/%'
+               AND m.text_for_fts NOT LIKE '[%'"
+        };
         let mut stmt = self.conn.prepare(&format!(
             "SELECT s.session_id, COALESCE(s.source_kind,'claude'), COALESCE(s.project_name,''), COALESCE(s.title,''),
                     m.ts, m.line_no, m.text_for_fts
              FROM messages m JOIN sessions s ON s.id = m.session_fk
-             WHERE m.role = ?1 AND (?2 IS NULL OR s.source_kind = ?2)
-               AND m.text_for_fts <> '' AND m.is_sidechain = 0
-               AND m.content_json LIKE '[{{\"kind\":\"text\"%'
-               AND m.text_for_fts NOT LIKE '<%' AND m.text_for_fts NOT LIKE '/%'
-               AND m.text_for_fts NOT LIKE '[%'
-               AND (m.role <> 'user'
-                    OR (COALESCE(m.is_meta,0) = 0 AND COALESCE(m.is_compact_summary,0) = 0))
+             WHERE m.role = ?1 AND (?2 IS NULL OR s.source_kind = ?2) AND {prose}
              {order} LIMIT ?3"
         ))?;
-        // The limit counts what the filter below leaves of the user's turns, so
-        // only the other roles can have it in the query (-1 is none).
-        let in_query = limit
-            .filter(|_| role != "user")
-            .map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX));
-        let rows = stmt.query_map(params![role, source, in_query], |r| {
+        // -1 is no limit.
+        let limit = limit.map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX));
+        let rows = stmt.query_map(params![role, source, limit], |r| {
             Ok(ProseMessage {
                 session_id: r.get(0)?,
                 source: r.get(1)?,
@@ -683,12 +689,7 @@ impl Store {
                 text: r.get(6)?,
             })
         })?;
-        // `is_meta` by text too: rows of an old index may lack the mark.
-        let program = |t: &str| is_meta_text(t) || is_injected_text(t);
-        let typed = rows.filter(|m| role != "user" || !m.as_ref().is_ok_and(|m| program(&m.text)));
-        let mut out = typed
-            .take(limit.unwrap_or(usize::MAX))
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         if tail {
             // The query ran newest-first for the limit.
             out.reverse();
@@ -794,7 +795,8 @@ impl Store {
     pub fn session_turn_rows(&self, session_pk: i64) -> Result<Vec<TurnRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, line_no, COALESCE(role,''), ts, COALESCE(content_json,'[]'),
-                    COALESCE(is_sidechain,0), COALESCE(is_compact_summary,0)
+                    COALESCE(is_sidechain,0), COALESCE(is_compact_summary,0),
+                    COALESCE(is_meta,0)
              FROM messages WHERE session_fk=?1 ORDER BY line_no",
         )?;
         let rows = stmt.query_map(params![session_pk], |r| {
@@ -806,6 +808,7 @@ impl Store {
                 content_json: r.get(4)?,
                 is_sidechain: r.get::<_, i64>(5)? != 0,
                 is_compact_summary: r.get::<_, i64>(6)? != 0,
+                is_meta: r.get(7)?,
             })
         })?;
         let mut out = Vec::new();
@@ -1066,8 +1069,8 @@ impl Store {
     /// aggregates, so dedup is done in Rust over this ordered stream.
     /// `role`, when set (`"user"` / `"assistant"`), restricts hits to messages
     /// with that role: the prose you typed vs. what the model said. Tool
-    /// content isn't a role (it's blocks flattened into the user/assistant
-    /// message's FTS body), so it can't be isolated here.
+    /// results and program text share the user's turn; `"user"` leaves them
+    /// out (see [`is_typed_text`]).
     ///
     /// Each hit comes with its message id and an empty `snippet`: SQLite would
     /// cut an excerpt of every match before it sorts. Fill the ones you show
@@ -1084,6 +1087,10 @@ impl Store {
         if let Some(role) = &filters.role {
             filter_sql.push_str(" AND m.role = ?3");
             params.push(Box::new(role.clone()));
+            if role == "user" {
+                filter_sql.push_str(" AND ");
+                filter_sql.push_str(TYPED);
+            }
         }
         filter_sql.push_str(&filters.session_sql(params.len() + 1, &mut params));
         let mut stmt = self.conn.prepare(&format!(
@@ -1352,6 +1359,13 @@ fn sibling(s: &AssembledSession) -> String {
             format!("{}.{ext}", s.file_path)
         })
 }
+
+/// SQL for "a person typed this message" (`messages m`, its role checked by the
+/// caller). See [`is_typed_text`].
+const TYPED: &str = "m.is_sidechain = 0 AND COALESCE(m.is_compact_summary,0) = 0
+    AND (m.content_json LIKE '[{\"kind\":\"text\"%'
+         OR m.content_json LIKE '[{\"kind\":\"image\"%')
+    AND wend_typed(m.text_for_fts, COALESCE(m.is_meta,0))";
 
 /// Bump when the parser's output changes. Recorded per file in
 /// `session_files`, so a caller can find what an older parser wrote. An

@@ -9,8 +9,9 @@ list (title · project · snippet), each with its session id.
 
 To narrow to one side of the conversation, add `--role user` (only what the user
 typed) or `--role assistant` (only the model's replies) — e.g. when they ask
-"where did *I* mention X". Tool output isn't a role; it rides inside user/assistant
-messages, so it can't be isolated.
+"where did *I* mention X". With `--role user`, tool results and what the program
+writes into the user's turn are left out. Tool output isn't a role of its own, so it
+can't be searched alone.
 
 Then offer next steps the user can ask for:
 - read one — `wend show <id> --head 40` (or `--recovered` for pre-compaction history)
