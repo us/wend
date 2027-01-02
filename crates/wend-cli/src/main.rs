@@ -1126,16 +1126,17 @@ fn on_this_machine(id: &str) -> bool {
     let Ok(store) = fresh::open() else {
         return false;
     };
-    let Ok(found) = store.find_sessions(id, 2) else {
+    let Ok(found) = store.find_sessions(id, 25) else {
         return false;
     };
-    let [one] = found.as_slice() else {
-        return !found.is_empty();
-    };
-    match store.session_file_path(one.pk) {
-        Ok(Some(p)) => !gone(&p),
-        _ => false,
+    // More than one session: the local lookup says which ones.
+    if found.iter().any(|s| s.session_id != found[0].session_id) {
+        return true;
     }
+    // A session that came back from the cloud has a row for each folder it was in.
+    found
+        .iter()
+        .any(|s| matches!(store.session_file_path(s.pk), Ok(Some(p)) if !gone(&p)))
 }
 
 fn indexed(id: &str) -> bool {
