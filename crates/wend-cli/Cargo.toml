@@ -13,7 +13,6 @@ path = "src/main.rs"
 
 [features]
 default = []
-tui = []        # interactive picker (nucleo + ratatui), wired in a later step
 semantic = ["wend-core/semantic"] # local embeddings (fastembed/ONNX, opt-in)
 azure = ["wend-core/azure"]       # remote embeddings (Azure OpenAI, opt-in)
 
