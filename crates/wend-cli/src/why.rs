@@ -363,14 +363,14 @@ fn before_move(root: &Path, blame: &Blame) -> Option<Blame> {
 
 /// The line of a file git does not know yet, as blame gives an uncommitted one.
 fn untracked(here: &Path, file: &Path, root: &Path, line: usize) -> Option<Blame> {
-    let full = here.join(file);
-    let known = ["ls-files", "--error-unmatch", "--", &full.to_string_lossy()];
-    if sync::git(here, &known).is_some() {
+    // Asked in the file's own folder: the current one may be in another repository.
+    let real = sync::plain_path(&std::fs::canonicalize(here.join(file)).ok()?);
+    let known = ["ls-files", "--error-unmatch", "--", &real];
+    if sync::git(Path::new(&real).parent()?, &known).is_some() {
         return None;
     }
-    let text = std::fs::read(&full).ok()?;
+    let text = std::fs::read(&real).ok()?;
     let text = String::from_utf8_lossy(&text);
-    let real = sync::plain_path(&std::fs::canonicalize(&full).ok()?);
     Some(Blame {
         sha: None,
         orig_line: line,
@@ -1097,6 +1097,10 @@ mod tests {
         assert_eq!((t.blame.line.as_str(), t.lines), ("two", 2..3));
         let err = trace_in(d, "src/new.rs", 3).err().unwrap().to_string();
         assert!(err.contains("inside the file"), "{err}");
+        // Asked from a folder outside the repository, a committed line stays one.
+        let name = d.file_name().unwrap().to_str().unwrap();
+        let outside = trace_in(d.parent().unwrap(), &format!("{name}/a.rs"), 1);
+        assert!(outside.is_err() || outside.unwrap().blame.sha.is_some());
     }
 
     #[test]

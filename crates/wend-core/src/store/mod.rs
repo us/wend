@@ -1307,7 +1307,8 @@ impl Store {
                AND COALESCE(is_compact_summary,0)=0 AND COALESCE(is_meta,0)=0
                AND content_json LIKE '[{\"kind\":\"text\"%' AND text_for_fts<>''
                AND text_for_fts NOT LIKE '<%' AND text_for_fts NOT LIKE '/%'
-               AND text_for_fts NOT LIKE '[%'
+               AND text_for_fts NOT LIKE '[request interrupted%'
+               AND text_for_fts NOT GLOB '[[]image: *'
              ORDER BY line_no",
         )?;
         let mut rows = stmt.query_map(params![session_pk], |r| r.get::<_, String>(0))?;
