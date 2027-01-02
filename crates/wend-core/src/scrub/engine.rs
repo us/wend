@@ -385,7 +385,15 @@ impl Engine {
             // a path, not a key.
             let slashes = s.iter().filter(|b| **b == b'/').count();
             let id_like = ID_PREFIXES.iter().any(|p| s.starts_with(p.as_bytes()));
-            if !hexish && !id_like && upper && lower && digit && slashes < 2 && shannon(s) >= 4.3 {
+            if !hexish
+                && !id_like
+                && upper
+                && lower
+                && digit
+                && slashes < 2
+                && shannon(s) >= 4.3
+                && !is_dated(s)
+            {
                 found.push((m.start(), m.end(), usize::MAX));
             }
         }
@@ -472,7 +480,35 @@ const ID_PREFIXES: &[&str] = &[
     "sha384-",
     "sha256-",
     "sha1-",
+    // Rust symbols.
+    "_RNv",
+    "_RNC",
 ];
+
+/// A name that looks random only because a time is in it: a page cursor
+/// (base64 of a time and an id), or a file name with a time. Text beside the
+/// time that could be a key of its own keeps the token suspicious.
+fn is_dated(s: &[u8]) -> bool {
+    static TIMES: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [cursor, file] = TIMES.get_or_init(|| {
+        [
+            r"^20[0-9]{2}-[0-9]{2}-[0-9]{2}T",
+            r"20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}",
+        ]
+        .map(|re| Regex::new(re).expect("time"))
+    });
+    let head = base64::engine::general_purpose::STANDARD.decode(&s[..s.len().min(16)]);
+    if head.is_ok_and(|h| cursor.is_match(&h)) {
+        return true;
+    }
+    let may_be_key = |part: &[u8]| {
+        part.len() >= 16
+            && part.iter().any(u8::is_ascii_digit)
+            && part.iter().any(u8::is_ascii_alphabetic)
+    };
+    file.find(s)
+        .is_some_and(|m| !may_be_key(&s[..m.start()]) && !may_be_key(&s[m.end()..]))
+}
 
 /// At most four leading characters, and never more than a quarter of the
 /// secret, so a short secret is not revealed by its own mask.
@@ -504,16 +540,18 @@ pub(crate) fn shannon(s: &[u8]) -> f64 {
 
 /// An assignment that is code or a count, in forms no generated secret has:
 /// `max_tokens: 12345678`, `token::some_test`, `token: Option<String>`,
-/// `refresh_token: response.refresh_token` (the same name on both sides).
+/// `refresh_token: response.refresh_token` (the same name on both sides),
+/// `cache_tokens=cache_tokens` (the very same name, and not of a password).
 fn is_code(secret: &[u8], whole: &[u8]) -> bool {
-    static SHAPES: OnceLock<[Regex; 4]> = OnceLock::new();
-    let [count, path, generic, member] = SHAPES.get_or_init(|| {
+    static SHAPES: OnceLock<[Regex; 5]> = OnceLock::new();
+    let [count, path, generic, member, same] = SHAPES.get_or_init(|| {
         [
             r#"(?i)^\w*(?:max|input|output|total|prompt|completion|cached|reasoning|context|dropped|pre|post)_?tokens(?:_(?:used|count|total|limit))?["']?\s*[:=]\s*["']?[0-9]+[)}\].`]*$"#,
             // Not for passwords: an old CI form is `name=password::the-value`.
             r"(?i)^[a-z0-9_]*(?:token|secret|key)[a-z0-9_]*::[a-z_]+[)}\].`]*$",
             r"[:=]\s*(?:Option|Vec|Box|Arc|Rc|Cow|Result|Promise|Record|Array)<[A-Za-z0-9_<>&\[\]()|]+$",
             r"^(\w+)\W+(?:[A-Za-z_]+[?!]?\.)+([A-Za-z_]+)[)}\].`]*$",
+            r"^(\w+)\s*[:=]\s*(\w+)[)}\].`]*$",
         ]
         .map(|re| Regex::new(re).expect("shape"))
     });
@@ -525,7 +563,10 @@ fn is_code(secret: &[u8], whole: &[u8]) -> bool {
             || generic.is_match(whole)
             || member
                 .captures(whole)
-                .is_some_and(|c| name(&c[1]) == name(&c[2])))
+                .is_some_and(|c| name(&c[1]) == name(&c[2]))
+            || same
+                .captures(whole)
+                .is_some_and(|c| c[1] == c[2] && !name(&c[1]).contains("pass")))
 }
 
 pub(crate) fn is_placeholder(secret: &[u8]) -> bool {
@@ -547,7 +588,9 @@ pub(crate) fn is_placeholder(secret: &[u8]) -> bool {
         || s.contains("::")
         || lower.starts_with("process.env")
         || lower.starts_with("os.environ")
-        || ["changeme", "change_me", "password", "pass", "pwd", "user", "placeholder", "secret", "token", "none", "null"]
+        || ["changeme", "change_me", "password", "pass", "pwd", "user", "placeholder", "secret", "token", "none", "null",
+            // Claude Code's own word in a field named `credential`.
+            "unrecorded"]
             .contains(&lower.as_str())
         || ["your_", "your-", "xxxx", "redacted", "example"]
             .iter()

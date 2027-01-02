@@ -140,6 +140,12 @@ fn code_with_secret_names_survives_and_passwords_do_not() {
         "cacheReadInputTokens: 1234567890",
         "test token::a_used_link_is_refused",
         "test secret_scanning::finds_a_key",
+        "count(cache_tokens=cache_tokens)",
+        r#"{"type":"api-request-route","credential":"unrecorded"}"#,
+        // A page cursor, a file with a time in its name, a Rust symbol.
+        r#""endCursor":"MjAzMC0wMS0wMlQwMzowNDowNVp8MDAwOWFCY0RlRmdIaUpr""#,
+        "tool-output/page-2030-01-02T10-20-30-456Z.yml",
+        "_RNvNtCs1abcDEF23_4core3fmt5writeXyZ9q",
     ] {
         let (out, hits) = text(s);
         assert_eq!(out, s, "changed: {hits:?}");
@@ -158,6 +164,22 @@ fn code_with_secret_names_survives_and_passwords_do_not() {
         ("password=Abcdef<ghi>", "Abcdef<ghi>"),
         ("password=Option<x>=hunter2", "hunter2"),
         ("token: session.token.Zx81kQ", "Zx81kQ"),
+        ("app_password=app_password", "=app_password"),
+        ("my_secret=My_Secret", "My_Secret"),
+        // A key beside a time stays a key, and so does one that only starts
+        // like a cursor.
+        (
+            "x q7Rk2LmZ9vXc4TnB8sWd1-2030-01-02T10-20-30",
+            "q7Rk2LmZ9vXc4TnB8sWd1",
+        ),
+        (
+            "x 2030-01-02T10-20-30-q7Rk2LmZ9vXc4TnB8sWd1",
+            "q7Rk2LmZ9vXc4TnB8sWd1",
+        ),
+        (
+            "x MjAyq7Rk2LmZ9vXc4TnB8sWd1Hf6JgPa3",
+            "q7Rk2LmZ9vXc4TnB8sWd1",
+        ),
     ] {
         assert_redacted(s, secret);
     }
