@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/us/wend/compare/v0.8.0...v0.8.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **deps:** ship the fixed SQLite and url, drop the empty tui feature ([8cbc762](https://github.com/us/wend/commit/8cbc7625e49028a8cceee64c409d1ec36202aa4e))
+
 ## [0.8.0](https://github.com/us/wend/compare/v0.7.8...v0.8.0) (2027-01-02)
 
 
