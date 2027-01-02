@@ -264,6 +264,10 @@ fn run(args: Cli) -> Result<()> {
             if let Some(open) = &r.opening {
                 println!("opened with:\n  {}\n", one_line(open, 240));
             }
+            if r.recap.is_empty() && r.compactions > 0 {
+                println!("this session was compacted, but its summary has none of the usual headings; read it with: wend show {}", render::safe(short(&sess.session_id)));
+                return Ok(());
+            }
             if r.recap.is_empty() {
                 // No summary means no compaction has happened yet. Say that
                 // plainly rather than inferring pending work from raw turns —

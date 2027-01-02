@@ -361,6 +361,32 @@ fn before_move(root: &Path, blame: &Blame) -> Option<Blame> {
     ask(&[], old.orig_line, parent, &old.orig_path)
 }
 
+/// The line of a file git does not know yet, as blame gives an uncommitted one.
+fn untracked(here: &Path, file: &Path, root: &Path, line: usize) -> Option<Blame> {
+    let full = here.join(file);
+    let known = ["ls-files", "--error-unmatch", "--", &full.to_string_lossy()];
+    if sync::git(here, &known).is_some() {
+        return None;
+    }
+    let text = std::fs::read(&full).ok()?;
+    let text = String::from_utf8_lossy(&text);
+    let real = sync::plain_path(&std::fs::canonicalize(&full).ok()?);
+    Some(Blame {
+        sha: None,
+        orig_line: line,
+        orig_path: Path::new(&real)
+            .strip_prefix(root)
+            .ok()?
+            .to_string_lossy()
+            .replace('\\', "/"),
+        prev_path: None,
+        author: String::new(),
+        author_time: 0,
+        committer_time: 0,
+        line: text.lines().nth(line.checked_sub(1)?)?.to_string(),
+    })
+}
+
 /// Run git for `file:line`, `file` relative to `here` (the current
 /// directory).
 pub(crate) fn trace(here: &Path, file: &Path, line: usize) -> Result<Traced> {
@@ -387,14 +413,18 @@ pub(crate) fn trace(here: &Path, file: &Path, line: usize) -> Result<Traced> {
     let path = here.join(file);
     let path = path.to_string_lossy();
     let current = file.to_string_lossy().into_owned();
-    let blame = parse_blame(&git(
+    let blamed = git(
         &here,
         &pinned(&["blame", "--porcelain", "-L", &range, "--", &path]),
         &format!(
             "git blame of {}:{line} (is the line inside the file?)",
             file.display()
         ),
-    )?)?;
+    );
+    let blame = match blamed {
+        Ok(b) => parse_blame(&b)?,
+        Err(e) => untracked(&here, file, &root, line).ok_or(e)?,
+    };
     let Some(sha) = blame.sha.clone() else {
         let bytes = std::fs::read(here.join(file))
             .with_context(|| format!("reading {}", file.display()))?;
@@ -1051,6 +1081,22 @@ mod tests {
 
     fn trace_in(dir: &Path, file: &str, line: usize) -> Result<Traced> {
         trace(dir, Path::new(file), line)
+    }
+
+    #[test]
+    fn a_line_of_a_file_git_does_not_know_yet_is_not_committed() {
+        let r = repo();
+        let d = r.path();
+        std::fs::write(d.join("a.rs"), "x\n").unwrap();
+        commit(d, "first");
+        std::fs::create_dir(d.join("src")).unwrap();
+        std::fs::write(d.join("src/new.rs"), "one\ntwo\n").unwrap();
+        let t = trace_in(d, "src/new.rs", 2).unwrap();
+        assert_eq!(t.blame.sha, None);
+        assert_eq!(t.blame.orig_path, "src/new.rs");
+        assert_eq!((t.blame.line.as_str(), t.lines), ("two", 2..3));
+        let err = trace_in(d, "src/new.rs", 3).err().unwrap().to_string();
+        assert!(err.contains("inside the file"), "{err}");
     }
 
     #[test]
