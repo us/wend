@@ -20,20 +20,26 @@ pub(crate) fn is_sensitive(s: &str) -> bool {
         )
         .expect("sensitive command pattern must compile")
     });
-    path.is_match(s) || cmd.is_match(s) || (s.contains('\\') && path.is_match(&slashed(s)))
+    if path.is_match(s) || cmd.is_match(s) {
+        return true;
+    }
+    // `\"` is a quote inside a quoted command, or the end of a folder's path.
+    s.contains('\\')
+        && [slashed(s), slashed(&s.replace("\\\"", "\""))]
+            .iter()
+            .any(|s| path.is_match(s))
 }
 
-/// Windows paths with `/`, and `\"` of a command inside a command as `"`. A
-/// search for `process\.env` or `import\.meta\.env` is code, not a file.
+/// Windows paths with `/`. A search for `process\.env` or `import\.meta\.env` is code, not a file.
 fn slashed(s: &str) -> String {
     static CODE: OnceLock<Regex> = OnceLock::new();
     let code = CODE.get_or_init(|| {
-        Regex::new(r"(^|[^\w\-\\/:.])(process|import\\\.meta)\\\.env")
-            .expect("code pattern must compile")
+        Regex::new(
+            r"(^|[^\w\-\\/:.])((?:(?:globalThis|window)\\?\.)?process|import\\?\.meta)\\\.env",
+        )
+        .expect("code pattern must compile")
     });
-    code.replace_all(s, "${1}code.env")
-        .replace("\\\"", "\"")
-        .replace('\\', "/")
+    code.replace_all(s, "${1}code.env").replace('\\', "/")
 }
 
 /// The program's name without its folder and `.exe`.
@@ -171,6 +177,7 @@ mod tests {
             r#"powershell -Command "gc \"C:\app\.env\"""#,
             r#"bash -c "cat \"/app/.env\"""#,
             "gci env:",
+            r#"gci "C:\Users\b\.aws\" | gc"#,
             "Get-ChildItem Env:",
             r"type %APPDATA%\GitHub CLI\hosts.yml",
         ] {
@@ -186,6 +193,8 @@ mod tests {
             r"src\environment.rs",
             r#"grep -rn "process\.env" src"#,
             r#"rg 'import\.meta\.env'"#,
+            r#"rg "import.meta\.env" src"#,
+            r#"rg "globalThis\.process\.env""#,
             "$env:PATH",
         ] {
             assert!(!is_sensitive(s), "falsely sensitive: {s}");
