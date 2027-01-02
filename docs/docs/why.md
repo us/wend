@@ -40,7 +40,7 @@ The command must write to a file, name this one, hold your line and one more lin
 - The commit added only that one line: then the line alone has to do.
 - The folder the command ran in is gone and its session did not work in this repository either, so wend cannot tell which repository it was. The answer then adds "maybe in another repository".
 
-An edit of this file that holds the line and came before the commit is always listed first. A command that wrote the file and then failed, for example because a test after it failed, is not counted.
+An edit of this file in this repository that holds the line and came before the commit is always listed first. A command that wrote the file and then failed, for example because a test after it failed, is not counted.
 
 With `--json` such a hit has `"likely": true` (the field is absent otherwise) and `"confirmed": false`, and its `file` is the name the command used. The commands are searched on your machine only; the cloud and teams are not asked for them.
 
