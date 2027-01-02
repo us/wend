@@ -299,14 +299,15 @@ fn prepare(mut c: Candidate, inh: &Inherited) -> Result<Prepared> {
         Ok(s) => s,
         // A line cut inside a letter (a crash, a full disk) costs that line, not the session.
         Err(e) => {
-            let s = String::from_utf8_lossy(e.as_bytes()).into_owned();
-            if !s
-                .lines()
-                .any(|l| serde_json::from_str::<serde_json::Value>(l).is_ok())
-            {
+            // It is left empty: the scrubber can only judge a whole record.
+            let s = String::from_utf8_lossy(e.as_bytes());
+            let whole = |l: &str| serde_json::from_str::<serde_json::Value>(l).is_ok();
+            if !s.lines().any(whole) {
                 bail!("no line of it can be read");
             }
-            s
+            s.split_inclusive('\n')
+                .map(|l| if whole(l) { l } else { "\n" })
+                .collect()
         }
     };
     prepare_text(c, &raw, true, inh)
@@ -2598,7 +2599,10 @@ mod tests {
             &Inherited::default(),
         )
         .unwrap();
-        assert!(uploaded(&p).contains("ordering guarantees"));
+        let sent = uploaded(&p);
+        assert!(sent.contains("ordering guarantees"));
+        // Nothing can tell what a torn line held: it stays here, its place is kept.
+        assert!(!sent.contains("caf") && sent.starts_with('\n'), "{sent}");
     }
 
     #[test]
