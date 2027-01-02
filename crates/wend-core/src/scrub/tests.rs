@@ -818,3 +818,13 @@ fn secret_ranges_are_exactly_what_text_redacts() {
         "the key body is covered"
     );
 }
+
+#[test]
+fn a_powershell_write_to_a_secrets_file_leaves_no_value() {
+    let line = serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[
+        {"type":"tool_use","id":"t1","name":"Bash","input":{
+            "command":"Set-Content C:\\app\\.env 'DB_PASS=Blue-Horse-Staple-77'"}}]}})
+    .to_string();
+    let (out, _) = Scrubber::new(Format::Claude).line(&line);
+    assert!(!out.contains("Blue-Horse"), "{out}");
+}

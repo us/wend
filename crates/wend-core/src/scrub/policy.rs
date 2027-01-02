@@ -10,36 +10,53 @@ pub(crate) fn is_sensitive(s: &str) -> bool {
     static CMD: OnceLock<Regex> = OnceLock::new();
     let path = PATH.get_or_init(|| {
         Regex::new(
-            r#"(?i)(?:^|[\s/'"=:(`*{,])(?:\.env(?:\.[\w.-]+)?|\.envrc|[\w.-]*\.pem|[\w.-]*\.key|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|credentials[\w.-]*|\.netrc|\.npmrc|\.pypirc|\.git-credentials|[\w.-]*\.tfvars|kubeconfig)(?:$|[\s'";|&)<>,`}])|\.aws/|\.kube/config|\.config/gh/hosts\.ya?ml"#,
+            r#"(?i)(?:^|[\s/'"=:(`*{,])(?:\.env(?:\.[\w.-]+)?|\.envrc|[\w.-]*\.pem|[\w.-]*\.key|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|credentials[\w.-]*|\.netrc|\.npmrc|\.pypirc|\.git-credentials|[\w.-]*\.tfvars|kubeconfig)(?:$|[\s'";|&)<>,`}])|\.aws/|\.kube/config|(?:\.config/gh|GitHub CLI)/hosts\.ya?ml"#,
         )
         .expect("sensitive path pattern must compile")
     });
     let cmd = CMD.get_or_init(|| {
         Regex::new(
-            r"(?:^|[\s;&|(`])(?:printenv\b|env\s*(?:$|[;&|)<])|gh\s+auth\s+token|aws\s+configure\s+export-credentials|docker\s+compose\s+config|docker-compose\s+config|terraform\s+output|vercel\s+env\s+pull|heroku\s+config|kubectl\s+get\s+secrets?)",
+            r"(?:^|[\s;&|(`])(?:printenv\b|env\s*(?:$|[;&|)<])|gh\s+auth\s+token|aws\s+configure\s+export-credentials|docker\s+compose\s+config|docker-compose\s+config|terraform\s+output|vercel\s+env\s+pull|heroku\s+config|kubectl\s+get\s+secrets?|(?i:gci|dir|ls|get-childitem)\s+(?i:env:))",
         )
         .expect("sensitive command pattern must compile")
     });
     path.is_match(s) || cmd.is_match(s) || (s.contains('\\') && path.is_match(&slashed(s)))
 }
 
-/// Windows paths with `/`. A search for `process\.env` is code, not a file.
+/// Windows paths with `/`, and `\"` of a command inside a command as `"`. A
+/// search for `process\.env` or `import\.meta\.env` is code, not a file.
 fn slashed(s: &str) -> String {
-    s.replace(r"process\.env", "process.env")
-        .replace(r"meta\.env", "meta.env")
+    static CODE: OnceLock<Regex> = OnceLock::new();
+    let code = CODE.get_or_init(|| {
+        Regex::new(r"(^|[^\w\-\\/:.])(process|import\\\.meta)\\\.env")
+            .expect("code pattern must compile")
+    });
+    code.replace_all(s, "${1}code.env")
+        .replace("\\\"", "\"")
         .replace('\\', "/")
+}
+
+/// The program's name without its folder and `.exe`.
+fn program_name(program: &str) -> String {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let base = base.to_ascii_lowercase();
+    base.strip_suffix(".exe").unwrap_or(&base).to_string()
 }
 
 /// `bash`, `/bin/zsh`, `sh` ... by basename.
 pub(crate) fn is_shell(program: &str) -> bool {
-    let base = program.rsplit('/').next().unwrap_or(program);
-    matches!(base, "bash" | "sh" | "zsh" | "dash" | "fish" | "ksh")
+    matches!(
+        program_name(program).as_str(),
+        "bash" | "sh" | "zsh" | "dash" | "fish" | "ksh" | "powershell" | "pwsh" | "cmd"
+    )
 }
 
-/// A flag cluster that ends in `c` (`-c`, `-lc`, `-ic`): the next argument is
-/// a script.
+/// A flag cluster that ends in `c` (`-c`, `-lc`, `-ic`), PowerShell's
+/// `-Command` or cmd's `/c`: the next argument is a script.
 pub(crate) fn is_c_flag(flag: &str) -> bool {
-    flag.starts_with('-') && !flag.starts_with("--") && flag.ends_with('c')
+    (flag.starts_with('-') && !flag.starts_with("--") && flag.ends_with('c'))
+        || flag.eq_ignore_ascii_case("-command")
+        || flag.eq_ignore_ascii_case("/c")
 }
 
 /// Does this shell command run a program named `wend` in any segment?
@@ -102,8 +119,7 @@ fn segment_runs_wend(segment: &str, depth: usize) -> bool {
             }
             _ if is_assignment => i += 1,
             _ => {
-                let base = t.rsplit('/').next().unwrap_or(t);
-                return base == "wend";
+                return program_name(t) == "wend";
             }
         }
     }
@@ -113,6 +129,20 @@ fn segment_runs_wend(segment: &str, depth: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wend_is_known_on_windows_too() {
+        for c in [
+            r"C:\tools\wend.exe search x",
+            "wend.exe search x",
+            r#"powershell.exe -Command "wend search x""#,
+            "cmd /c wend search x",
+            r#""C:\Git\bash.exe" -lc "wend search x""#,
+        ] {
+            assert!(runs_wend(c), "not known: {c}");
+        }
+        assert!(!runs_wend(r"type docs\wend.md"));
+    }
 
     #[test]
     fn sensitive_paths_and_commands() {
@@ -136,6 +166,13 @@ mod tests {
             r"C:\Users\b\.aws\credentials",
             r"~\.kube\config",
             r"D:\keys\server.key",
+            r"C:\code\payment-process\.env",
+            r"C:\work\meta\.env",
+            r#"powershell -Command "gc \"C:\app\.env\"""#,
+            r#"bash -c "cat \"/app/.env\"""#,
+            "gci env:",
+            "Get-ChildItem Env:",
+            r"type %APPDATA%\GitHub CLI\hosts.yml",
         ] {
             assert!(is_sensitive(s), "not sensitive: {s}");
         }
@@ -149,6 +186,7 @@ mod tests {
             r"src\environment.rs",
             r#"grep -rn "process\.env" src"#,
             r#"rg 'import\.meta\.env'"#,
+            "$env:PATH",
         ] {
             assert!(!is_sensitive(s), "falsely sensitive: {s}");
         }
