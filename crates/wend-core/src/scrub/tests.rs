@@ -169,12 +169,12 @@ fn code_with_secret_names_survives_and_passwords_do_not() {
         // A key beside a time stays a key, and so does one that only starts
         // like a cursor.
         (
-            "x q7Rk2LmZ9vXc4TnB8sWd1-2030-01-02T10-20-30",
-            "q7Rk2LmZ9vXc4TnB8sWd1",
+            "x q7Rk2LmZ9vXc4TnB8sWd1Hf6Jg-2030-01-02T10-20-30",
+            "q7Rk2LmZ9vXc4TnB8sWd1Hf6Jg",
         ),
         (
-            "x 2030-01-02T10-20-30-q7Rk2LmZ9vXc4TnB8sWd1",
-            "q7Rk2LmZ9vXc4TnB8sWd1",
+            "x 2030-01-02T10-20-30-q7Rk2LmZ9vXc4TnB8sWd1Hf6Jg",
+            "q7Rk2LmZ9vXc4TnB8sWd1Hf6Jg",
         ),
         (
             "x MjAyq7Rk2LmZ9vXc4TnB8sWd1Hf6JgPa3",
