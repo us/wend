@@ -72,6 +72,8 @@ pub fn search(
     let (Some(all_terms), Some(any_term)) = (compile_query(query), compile_any_query(query)) else {
         return Ok(Vec::new());
     };
+    // The excerpts are read after the matches: both must see the same index.
+    let _snapshot = store.snapshot()?;
     // Tiered merge (corpus-size-independent): title/alias matches first, a
     // strong signal and `name`'s whole purpose, then message-body matches,
     // best first. Titles need every term (OR would float any title holding one
@@ -101,26 +103,28 @@ pub fn search(
     let mut raw_limit = limit.saturating_mul(20).min(RAW_CAP);
     let mut body = loop {
         let body = store.search_raw(&any_term, raw_limit, filters)?;
-        let sessions: std::collections::HashSet<_> = body.iter().map(|h| &h.session_id).collect();
+        let sessions: std::collections::HashSet<_> =
+            body.iter().map(|(_, h)| &h.session_id).collect();
         // One talkative session can fill the whole pull: then pull more.
         if sessions.len() >= limit || body.len() < raw_limit || raw_limit >= RAW_CAP {
             break body;
         }
         raw_limit = raw_limit.saturating_mul(10).min(RAW_CAP);
     };
-    for h in &mut body {
+    for (_, h) in &mut body {
         h.tier = "body".into();
         h.score = h.rank * recency_factor(h.last_ts, now_ms) * source_weight(h);
     }
     // Ties: newer session first, then session id, so results are stable.
-    body.sort_by(|a, b| {
+    body.sort_by(|(_, a), (_, b)| {
         a.score
             .total_cmp(&b.score)
             .then(b.last_ts.cmp(&a.last_ts))
             .then(a.session_id.cmp(&b.session_id))
     });
-    for hit in body {
+    for (id, mut hit) in body {
         if seen.insert(hit.session_id.clone()) {
+            hit.snippet = store.excerpt(&any_term, id)?;
             grouped.push(hit);
             if grouped.len() >= limit {
                 break;
@@ -141,6 +145,37 @@ pub fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_snapshot_keeps_the_matches_and_never_blocks_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("projects/-p");
+        std::fs::create_dir_all(&project).unwrap();
+        let file = project.join("basic_session.jsonl");
+        std::fs::write(
+            &file,
+            include_str!("../../../../fixtures/basic_session.jsonl"),
+        )
+        .unwrap();
+        let db = dir.path().join("index.db");
+        let mut writer = Store::open(&db).unwrap();
+        crate::index::index_all(&mut writer, &dir.path().join("projects"), false).unwrap();
+        let reader = Store::open(&db).unwrap();
+
+        let snapshot = reader.snapshot().unwrap();
+        let filters = SearchFilters::default();
+        let (id, _) = reader
+            .search_raw("gradient", 1, &filters)
+            .unwrap()
+            .remove(0);
+        assert!(writer.delete_session_file(&file.to_string_lossy()).unwrap());
+        assert!(reader
+            .excerpt("gradient", id)
+            .unwrap()
+            .contains("[gradient]"));
+        drop(snapshot);
+        assert!(reader.excerpt("gradient", id).is_err());
+    }
 
     #[test]
     fn quotes_each_term() {

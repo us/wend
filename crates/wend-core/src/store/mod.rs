@@ -988,12 +988,16 @@ impl Store {
     /// with that role: the prose you typed vs. what the model said. Tool
     /// content isn't a role (it's blocks flattened into the user/assistant
     /// message's FTS body), so it can't be isolated here.
+    ///
+    /// Each hit comes with its message id and an empty `snippet`: SQLite would
+    /// cut an excerpt of every match before it sorts. Fill the ones you show
+    /// with [`Store::excerpt`].
     pub fn search_raw(
         &self,
         match_query: &str,
         limit: usize,
         filters: &SearchFilters,
-    ) -> Result<Vec<SearchHit>> {
+    ) -> Result<Vec<(i64, SearchHit)>> {
         let mut params: Vec<Box<dyn rusqlite::ToSql>> =
             vec![Box::new(match_query.to_string()), Box::new(limit as i64)];
         let mut filter_sql = String::new();
@@ -1005,9 +1009,9 @@ impl Store {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT s.session_id, COALESCE(s.source_kind,'claude'), COALESCE(s.title,''), COALESCE(s.project_name,''),
                     m.line_no,
-                    snippet(messages_fts, 0, '[', ']', '…', 12),
+                    '',
                     bm25(messages_fts) AS rank,
-                    s.last_ts, COALESCE(s.file_path,'')
+                    s.last_ts, COALESCE(s.file_path,''), m.id
              FROM messages_fts
              JOIN messages m ON m.id = messages_fts.rowid
              JOIN sessions s ON s.id = m.session_fk
@@ -1015,12 +1019,33 @@ impl Store {
              ORDER BY rank
              LIMIT ?2"
         ))?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), hit_from_row)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |r| {
+            Ok((r.get(9)?, hit_from_row(r)?))
+        })?;
         let mut hits = Vec::new();
         for row in rows {
             hits.push(row?);
         }
         Ok(hits)
+    }
+
+    /// Until it is dropped, every read sees the index as it is now, whatever
+    /// another process writes meanwhile. It takes no write lock, unlike the
+    /// other transactions of this connection.
+    pub(crate) fn snapshot(&self) -> Result<rusqlite::Transaction<'_>> {
+        Ok(rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Deferred,
+        )?)
+    }
+
+    /// The part of one message that matches, with the matched words in brackets.
+    pub fn excerpt(&self, match_query: &str, message_id: i64) -> Result<String> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT snippet(messages_fts, 0, '[', ']', '…', 12)
+             FROM messages_fts WHERE messages_fts MATCH ?1 AND rowid = ?2",
+        )?;
+        Ok(stmt.query_row(params![match_query, message_id], |r| r.get(0))?)
     }
 }
 
