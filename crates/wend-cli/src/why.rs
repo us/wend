@@ -734,12 +734,7 @@ fn ask_local(req: &Request, store: &Store, name: &str, line: &str) -> Result<Vec
     }
     let mut found = Vec::new();
     for (mut hit, sub) in hits {
-        // The session's folder vouches for its edits, but an agent can also
-        // edit a repository beside its own.
-        hit.qualified &= Path::new(&hit.file)
-            .parent()
-            .and_then(|d| sync::fingerprint(&d.to_string_lossy()))
-            .is_none_or(|f| req.same_repo(&f));
+        hit.qualified &= not_elsewhere(req, &hit.file);
         let sub = match sub {
             Some((parent, start, sub)) => {
                 store.to_parent(&mut hit, &parent, start)?;
@@ -761,13 +756,32 @@ fn ask_local(req: &Request, store: &Store, name: &str, line: &str) -> Result<Vec
 }
 
 /// An uploaded subagent is known to a server by its own id: dropped when its
-/// transcript was found here, under its parent.
-fn drop_uploaded(found: &mut Vec<Found>) {
-    let here: HashSet<String> = found
-        .iter()
-        .filter_map(|f| f.subagent.as_ref().map(|s| s.id.clone()))
-        .collect();
+/// transcript was found here, under its parent. The server recorded the
+/// repository at upload, so its word counts where the folders are gone by now.
+fn drop_uploaded(req: &Request, found: &mut Vec<Found>) {
+    let (mut here, mut vouched) = (HashSet::new(), HashSet::new());
+    for f in found.iter() {
+        if let Some(s) = &f.subagent {
+            here.insert(s.id.clone());
+        } else if f.from != "local" && f.hit.target && f.hit.qualified {
+            vouched.insert(f.hit.session_id.clone());
+        }
+    }
     found.retain(|f| f.from == "local" || !here.contains(&f.hit.session_id));
+    for f in found.iter_mut() {
+        if f.subagent.as_ref().is_some_and(|s| vouched.contains(&s.id)) {
+            f.hit.qualified |= not_elsewhere(req, &f.hit.file);
+        }
+    }
+}
+
+/// Does the folder of an edited file not speak against this repository? An
+/// agent can also edit a repository beside its own.
+fn not_elsewhere(req: &Request, file: &str) -> bool {
+    Path::new(file)
+        .parent()
+        .and_then(|d| sync::fingerprint(&d.to_string_lossy()))
+        .is_none_or(|f| req.same_repo(&f))
 }
 
 /// Ask every source in scope: this machine; logged in and not `--local`, the
@@ -796,7 +810,7 @@ fn ask(req: &Request, name: &str, line: &str, team: Option<&str>, local: bool) -
                 .push(format!("wend cloud not searched: {e:#}"));
         }
     }
-    drop_uploaded(&mut answers.found);
+    drop_uploaded(req, &mut answers.found);
     Ok(answers)
 }
 
