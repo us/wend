@@ -46,6 +46,10 @@ fn indexes_fixture_and_search_finds_it() {
     let hits = search(&store, "gradient", 10, &SearchFilters::default(), now_ms()).unwrap();
     assert!(!hits.is_empty(), "expected a match for 'gradient'");
     assert!(hits.iter().any(|h| h.session_id == "basic_session"));
+    assert!(
+        hits.iter().all(|h| h.snippet.contains("[gradient]")),
+        "every result shows its match: {hits:?}"
+    );
 
     // a query whose words don't all appear in one message still finds it
     let loose = search(
