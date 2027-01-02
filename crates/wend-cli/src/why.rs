@@ -1403,6 +1403,21 @@ mod tests {
     }
 
     #[test]
+    fn a_line_that_stood_there_before_needs_one_more_beside_it() {
+        let dir = repo();
+        let d = dir.path();
+        let (old, new) = ("let total = price * count;", "let taxed = total * rate;");
+        std::fs::write(d.join("a.rs"), format!("{old}\n")).unwrap();
+        commit(d, "one");
+        std::fs::write(d.join("a.rs"), format!("{old}\n{new}\n")).unwrap();
+        commit(d, "two");
+        let t = trace_in(d, "a.rs", 2).unwrap();
+        let (old, new) = (line_hash(old).unwrap(), line_hash(new).unwrap());
+        assert_eq!(lines_needed(&[new], new, &t), 1);
+        assert_eq!(lines_needed(&[old, new], old, &t), 2);
+    }
+
+    #[test]
     fn a_lone_common_line_confirms_nothing() {
         // Wrote only the target's text (elsewhere in the file): a candidate.
         let lone = merge(vec![found("lone", true, 1, None)], 2);

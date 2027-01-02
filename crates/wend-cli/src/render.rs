@@ -209,6 +209,32 @@ mod quote_tests {
 }
 
 #[cfg(test)]
+mod wrap_tests {
+    use super::wrap;
+
+    #[test]
+    fn a_line_is_filled_to_80_columns_and_no_further() {
+        let (a, b) = ("a".repeat(40), "b".repeat(37));
+        let full = format!("- {a} {b}");
+        assert_eq!(full.len(), 80);
+        assert_eq!(wrap("- ", 4, &format!("{a} {b}")), full);
+        assert_eq!(
+            wrap("- ", 4, &format!("{a} {b}b")),
+            format!("- {a}\n    {b}b")
+        );
+        // The indent counts on the lines after the first.
+        let (c, d) = ("c".repeat(76), "d".repeat(75));
+        assert_eq!(
+            wrap("- ", 4, &format!("{c} {c} {d} d")),
+            format!("- {c}\n    {c}\n    {d}\n    d")
+        );
+        // A word longer than a line is not cut.
+        let long = "x".repeat(90);
+        assert_eq!(wrap("- ", 4, &long), format!("- {long}"));
+    }
+}
+
+#[cfg(test)]
 mod safe_tests {
     use super::safe;
 

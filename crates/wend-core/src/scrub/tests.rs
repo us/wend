@@ -469,6 +469,8 @@ fn heredoc_into_env_is_blanked() {
         "cat <<EOF | tee .env\nSESSION=plainvalue12\nEOF",
         "sed -i 's/^SESSION=.*/SESSION=plainvalue12/' .env",
         "sed -E --in-place=.bak 's/^SESSION=.*/SESSION=plainvalue12/' .env",
+        "echo SESSION=plainvalue12 > .env",
+        "echo SESSION=plainvalue12 | tee -a .env",
     ] {
         let (out, _) = Scrubber::new(Format::Claude)
             .line(&line(json!({"type":"assistant","message":{"content":[
@@ -484,6 +486,13 @@ fn heredoc_into_env_is_blanked() {
         "input":{"command":"cat > README.md <<EOF\ncp .env.example .env\nEOF"}}]}}),
     );
     assert_eq!(Scrubber::new(Format::Claude).line(&doc).0, doc);
+    // A command that only reads the file carries nothing: it stays readable.
+    for command in ["cat .env 2>/dev/null", "sed -n 1p .env"] {
+        let (out, _) = Scrubber::new(Format::Claude)
+            .line(&line(json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"r","name":"Bash","input":{"command":command}}]}})));
+        assert!(out.contains(command), "{out}");
+    }
 }
 
 #[test]
