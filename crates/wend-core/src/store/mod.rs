@@ -347,20 +347,6 @@ impl Store {
             .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))?)
     }
 
-    /// Session counts per source (`claude` / `codex` / `opencode`), for `doctor`.
-    pub fn session_counts_by_source(&self) -> Result<Vec<(String, i64)>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT COALESCE(source_kind,'claude'), COUNT(*) FROM sessions
-             GROUP BY COALESCE(source_kind,'claude') ORDER BY 1",
-        )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
-        Ok(out)
-    }
-
     /// Number of foreign-key violations (should always be 0).
     pub fn foreign_key_violations(&self) -> Result<usize> {
         let mut stmt = self.conn.prepare("PRAGMA foreign_key_check")?;
@@ -982,15 +968,16 @@ impl Store {
         Ok(out)
     }
 
-    /// All sessions as lightweight summaries (most recent first) for topology.
+    /// All sessions as lightweight summaries (most recent first). A subagent's
+    /// transcript, indexed on request, is part of its parent session: not listed.
     pub fn all_sessions(&self) -> Result<Vec<SessionBrief>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, session_id, COALESCE(source_kind,'claude'), project_path, project_name, COALESCE(title,''),
-                    last_ts, COALESCE(message_count,0)
+                    last_ts, COALESCE(message_count,0), COALESCE(file_path,'')
              FROM sessions ORDER BY last_ts DESC NULLS LAST",
         )?;
         let rows = stmt.query_map([], |r| {
-            Ok(SessionBrief {
+            let brief = SessionBrief {
                 pk: r.get(0)?,
                 session_id: r.get(1)?,
                 source: r.get(2)?,
@@ -999,11 +986,15 @@ impl Store {
                 title: r.get(5)?,
                 last_ts: r.get(6)?,
                 message_count: r.get(7)?,
-            })
+            };
+            Ok((brief, r.get::<_, String>(8)?))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            out.push(row?);
+            let (brief, file) = row?;
+            if crate::why::subagent_parent(Path::new(&file)).is_none() {
+                out.push(brief);
+            }
         }
         Ok(out)
     }

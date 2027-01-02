@@ -179,7 +179,7 @@ pub enum Command {
         /// Re-index only files whose mtime/size changed.
         #[arg(long)]
         incremental: bool,
-        /// Also index subagent transcripts (larger; topology-only by default).
+        /// Also index subagent transcripts (larger). A search then finds their text and names the parent session.
         #[arg(long)]
         include_subagents: bool,
         /// Also index transcripts you compressed (.jsonl.gz). The index grows

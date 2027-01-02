@@ -66,7 +66,7 @@ fn a_linked_project_folder_is_read_once() {
     write(&link, &shop);
     wend(home, home, &["index", "--include-subagents"]);
     let start = wend(home, home, &[]);
-    assert!(start.starts_with("4 sessions on this machine"), "{start}");
+    assert!(start.starts_with("2 sessions on this machine"), "{start}");
     // The user's name, on the row that is about to go.
     let mut store = wend_core::store::Store::open(&home.join("index.db")).unwrap();
     let at = link.join(format!("{SESSION}.jsonl"));
@@ -90,7 +90,7 @@ fn a_linked_project_folder_is_read_once() {
     let found = wend(home, home, &["search", "kafka", "--json"]);
     assert!(!found.contains("-a-old-shop"), "{found}");
     let start = wend(home, home, &[]);
-    assert!(start.starts_with("2 sessions on this machine"), "{start}");
+    assert!(start.starts_with("1 session on this machine"), "{start}");
     assert!(start.contains("Queue move"), "{start}");
     wend(home, home, &["index", "--include-subagents"]);
     assert_eq!(hits(home), 2);

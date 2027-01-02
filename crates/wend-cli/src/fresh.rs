@@ -2,6 +2,7 @@
 //! to run `wend index` before a search, and a search never misses a session
 //! because nobody did.
 
+use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -96,8 +97,7 @@ pub fn start() -> Result<()> {
         println!("{}", render::safe(&nothing_found()?));
         return Ok(());
     };
-    let counts: Vec<String> = store
-        .session_counts_by_source()?
+    let counts: Vec<String> = counts_by_source(&sessions)
         .iter()
         .map(|(source, n)| format!("{} {n}", source_name(source)))
         .collect();
@@ -119,6 +119,15 @@ pub fn start() -> Result<()> {
          Every command              wend --help"
     );
     Ok(())
+}
+
+/// Session counts per source (`claude` / `codex` / `opencode`).
+pub fn counts_by_source(sessions: &[SessionBrief]) -> BTreeMap<&str, usize> {
+    let mut counts = BTreeMap::new();
+    for s in sessions {
+        *counts.entry(s.source.as_str()).or_default() += 1;
+    }
+    counts
 }
 
 /// `1f3a9c22  2h ago     Fix the webhook retry · payments`, wrapped under the
