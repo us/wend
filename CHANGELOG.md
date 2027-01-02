@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.8.0](https://github.com/us/wend/compare/v0.7.8...v0.8.0) (2027-01-02)
+
+
+### Features
+
+* **doctor:** count the sessions that only the index still holds ([579e628](https://github.com/us/wend/commit/579e6285cea0659110956212249cc7f44e80306b))
+* **why:** find lines that a subagent wrote ([2cebf72](https://github.com/us/wend/commit/2cebf72c366cbc4bd15be298a821c12213d6cca4))
+
+
+### Bug Fixes
+
+* **index:** keep a doubled session that has a name of its own ([9991354](https://github.com/us/wend/commit/9991354554e96419cdb4a35479d8cc372f0de23f))
+* **index:** read a linked project folder once ([833ffa7](https://github.com/us/wend/commit/833ffa744e5ce917e84e4480a209148698576655))
+* **resume:** answer from the index when the cloud has no copy ([c197998](https://github.com/us/wend/commit/c197998975bfd2124376d9868329fb8012d6eb9f))
+* **search:** count only typed messages as the user's ([a295452](https://github.com/us/wend/commit/a295452134936b5e0ab29fca989a3d64460620a7))
+* **why:** confirm a subagent's line after its worktree is gone ([c77b9ff](https://github.com/us/wend/commit/c77b9ffd548509242c565e52b6eb29938d89b103))
+
 ## [0.7.8](https://github.com/us/wend/compare/v0.7.7...v0.7.8) (2027-01-02)
 
 
